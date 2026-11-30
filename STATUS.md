@@ -54,6 +54,10 @@ M6 is complete. Both headless GPU timing runs measured about 0.098 ms at 720p wi
 
 M7 is complete. At 720p, eight texture fetches took 0.300 ms with a 2048-square texture and 0.179 ms with a 256-square texture. At 1080p, the 16-byte target took about 2.47 ms with or without a clear. A 16-byte 720p draw remained fast even inside the same 1080p allocation. All pixel checks and separate Vulkan synchronization validation passed. See the [traffic results](benchmarks/experiments/anv-render-traffic.md).
 
+## Battery synchronization probe
+
+M8 is in progress. Narrowing attachment synchronization and grouping four draws reduced emitted stall and render-target flush commands. The 1080p medians still ranged from 2.46 to 2.71 ms per draw with overlapping block ranges. All pixel and synchronization checks passed. The unprivileged memory-controller counter open returned EACCES. See the [battery results](benchmarks/experiments/anv-render-sync-battery.md).
+
 ## Next work
 
-Start M8 by separating render-cache flush costs from memory traffic. Use the fixed-image sweep as a control. No driver patch is justified by the current attribution. U1 remains deferred for wider validation. M4 remains open for a repeatable Proton game scene.
+Use a paired idle and GPU-workload counter capture on AC to investigate memory traffic. No ANV patch is justified by the synchronization data. U1 remains deferred for wider validation. M4 remains open for a repeatable Proton game scene.

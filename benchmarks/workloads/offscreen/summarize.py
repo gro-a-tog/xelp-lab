@@ -7,10 +7,38 @@ import sys
 from pathlib import Path
 
 
+def summarize_sync(rows):
+	batches = {}
+	for row in rows:
+		key = int(row["width"]), int(row["height"]), row["scope"], int(row["block"])
+		samples = batches.setdefault(key, [])
+		value = float(row["gpu_ns_per_draw"])
+		if int(row["group"]) != len(samples) + 1 or not math.isfinite(value) or value <= 0:
+			raise ValueError(f"Invalid draw sample for {key}")
+		samples.append(value / 1_000_000)
+
+	cases = ((1280, 720), (1920, 1080))
+	scopes = ("broad", "color", "grouped")
+	expected = {(*case, scope, block) for case in cases for scope in scopes for block in range(1, 4)}
+	if batches.keys() != expected or any(len(samples) != 6 for samples in batches.values()):
+		raise ValueError("Expected three blocks of six groups for each synchronization case")
+
+	writer = csv.writer(sys.stdout)
+	writer.writerow(("width", "height", "scope", "p50_ms", "min_block_p50_ms", "max_block_p50_ms"))
+	for case in cases:
+		for scope in scopes:
+			medians = [statistics.median(batches[(*case, scope, block)]) for block in range(1, 4)]
+			writer.writerow((*case, scope, *(f"{value:.6f}" for value in
+					 (statistics.median(medians), min(medians), max(medians)))))
+
+
 def main(path):
 	batches = {}
 	with path.open(newline="") as source:
 		rows = csv.DictReader(source)
+		if "scope" in (rows.fieldnames or ()):
+			summarize_sync(rows)
+			return
 		if path.with_name("setup.txt").exists():
 			sweep = any(line.startswith("mode=--traffic-sweep")
 				    for line in path.with_name("setup.txt").read_text().splitlines())

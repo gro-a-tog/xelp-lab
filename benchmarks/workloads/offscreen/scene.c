@@ -203,11 +203,14 @@ static void verify_pixels(const uint32_t *pixels, uint32_t width, uint32_t heigh
 
 int main(int argc, char **argv)
 {
-	enum { warmup_frames = 96, sample_frames = 20 };
+	enum { max_samples = 20 };
 	const bool discard = (argc == 9 || argc == 10) && !strcmp(argv[8], "--discard");
 	const bool fixed_target = argc == 10 && discard && !strcmp(argv[9], "--fixed-target");
-	if (argc != 6 && argc != 8 && !(argc == 9 && discard) && !fixed_target)
-		fail("Usage: scene VERT.spv FRAG.spv WIDTH HEIGHT WORK [TARGET_WORDS TEXTURE_SIDE [--discard [--fixed-target]]]");
+	const bool grouped = argc == 10 && discard && !strcmp(argv[9], "--sync-grouped");
+	const bool color_scope = grouped || (argc == 10 && discard && !strcmp(argv[9], "--sync-color"));
+	const bool sync_probe = color_scope || (argc == 10 && discard && !strcmp(argv[9], "--sync-broad"));
+	if (argc != 6 && argc != 8 && !(argc == 9 && discard) && !fixed_target && !sync_probe)
+		fail("Usage: scene VERT.spv FRAG.spv WIDTH HEIGHT WORK [TARGET_WORDS TEXTURE_SIDE [--discard [--fixed-target|--sync-broad|--sync-color|--sync-grouped]]]");
 	uint32_t width = number(argv[3], 1920), height = number(argv[4], 1080);
 	const bool traffic = argc >= 8;
 	uint32_t iterations = number(argv[5], traffic ? 8 : 128);
@@ -218,6 +221,9 @@ int main(int argc, char **argv)
 		fail("Invalid target word count or texture dimensions");
 	if (!width || !height)
 		fail("Image dimensions must be positive");
+	const uint32_t warmup_frames = sync_probe ? 12 : 96;
+	const uint32_t sample_frames = sync_probe ? 6 : max_samples;
+	const uint32_t draws_per_sample = sync_probe ? 4 : 1;
 
 	VkApplicationInfo app = {
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -454,37 +460,58 @@ int main(int argc, char **argv)
 		vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
 					0, 1, &descriptors, 0, NULL);
 	}
-	for (uint32_t frame = 0; frame < warmup_frames + sample_frames; frame++) {
+	for (uint32_t frame = 0; frame < warmup_frames + sample_frames * draws_per_sample; frame++) {
 		const bool timed = frame >= warmup_frames;
-		const uint32_t first_query = timed ? 2 * (frame - warmup_frames) : 0;
-		if (timed)
+		const uint32_t measured_draw = timed ? frame - warmup_frames : 0;
+		const uint32_t first_query = 2 * (measured_draw / draws_per_sample);
+		const uint32_t group_index = frame % draws_per_sample;
+		if (timed && group_index == 0) {
 			vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, query, first_query);
-		image_barrier(command, target.image,
-			      frame ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-			      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-			      frame ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_NONE,
-			      frame ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_NONE,
-			      VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT,
-			      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-		VkRenderingAttachmentInfo attachment = {
-			.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-			.imageView = target.view, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-			.loadOp = discard ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR,
-			.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-			.clearValue.color.uint32 = {UINT32_MAX, 0, 0, 0},
-		};
-		VkRenderingInfo rendering = {
-			.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-			.renderArea = rect, .layerCount = 1,
-			.colorAttachmentCount = 1, .pColorAttachments = &attachment,
-		};
-		vkCmdBeginRendering(command, &rendering);
-		vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-		vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-				   push.size, push_data);
+			if (sync_probe) {
+				/* Keep timestamp ordering identical without adding a memory access scope. */
+				VkMemoryBarrier2 start_barrier = {
+					.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+					.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+					.dstStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT,
+				};
+				VkDependencyInfo start_dep = {
+					.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+					.memoryBarrierCount = 1, .pMemoryBarriers = &start_barrier,
+				};
+				vkCmdPipelineBarrier2(command, &start_dep);
+			}
+		}
+		if (!grouped || group_index == 0) {
+			image_barrier(command, target.image,
+				      frame ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+				      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				      frame ? (color_scope ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT :
+							     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) : VK_PIPELINE_STAGE_2_NONE,
+				      frame ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_NONE,
+				      color_scope ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT :
+						    VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT,
+				      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+			VkRenderingAttachmentInfo attachment = {
+				.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+				.imageView = target.view, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				.loadOp = discard ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR,
+				.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+				.clearValue.color.uint32 = {UINT32_MAX, 0, 0, 0},
+			};
+			VkRenderingInfo rendering = {
+				.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+				.renderArea = rect, .layerCount = 1,
+				.colorAttachmentCount = 1, .pColorAttachments = &attachment,
+			};
+			vkCmdBeginRendering(command, &rendering);
+			vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+					   push.size, push_data);
+		}
 		vkCmdDraw(command, 3, 1, 0, 0);
-		vkCmdEndRendering(command);
-		if (timed)
+		if (!grouped || group_index + 1 == draws_per_sample)
+			vkCmdEndRendering(command);
+		if (timed && group_index + 1 == draws_per_sample)
 			vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, query, first_query + 1);
 	}
 
@@ -515,7 +542,7 @@ int main(int argc, char **argv)
 	};
 	CHECK(vkQueueSubmit(queue, 1, &submit, fence));
 	CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_C(2000000000)));
-	uint64_t timestamps[2 * sample_frames];
+	uint64_t timestamps[2 * max_samples];
 	CHECK(vkGetQueryPoolResults(device, query, 0, 2 * sample_frames, sizeof(timestamps), timestamps,
 				    sizeof(timestamps[0]), VK_QUERY_RESULT_64_BIT));
 	uint64_t mask = UINT64_MAX >> (64 - bits);
@@ -527,7 +554,11 @@ int main(int argc, char **argv)
 		uint64_t ticks = (timestamps[2 * index + 1] - timestamps[2 * index]) & mask;
 		if (!ticks)
 			fail("GPU timestamps did not advance");
-		if (traffic)
+		if (sync_probe)
+			printf("sync,%u,%u,%s,%u,%.3f\n", width, height,
+			       grouped ? "grouped" : color_scope ? "color" : "broad",
+			       index + 1, ticks * period / draws_per_sample);
+		else if (traffic)
 			printf("traffic,%u,%u,%u,%u,%u,%u,%.3f\n", width, height, iterations,
 			       words * (uint32_t)sizeof(uint32_t), texture_side, index + 1, ticks * period);
 		else

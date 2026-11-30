@@ -4,8 +4,9 @@ export LC_ALL=C
 mode=${3:-}
 if [[ $# -lt 2 || $# -gt 3 || ! -d $1 || ! -d $2 ||
       ( $# == 3 && $mode != --validate && $mode != --traffic && $mode != --validate-traffic && $mode != --traffic-discard &&
-        $mode != --traffic-sweep && $mode != --traffic-sweep-fixed ) ]]; then
-	printf 'Usage: %s MESA_PREFIX EXISTING_OUTPUT_DIRECTORY [--validate|--traffic|--traffic-discard|--traffic-sweep|--traffic-sweep-fixed|--validate-traffic]\n' "$0" >&2
+        $mode != --traffic-sweep && $mode != --traffic-sweep-fixed &&
+        $mode != --sync-probe && $mode != --validate-sync ) ]]; then
+	printf 'Usage: %s MESA_PREFIX EXISTING_OUTPUT_DIRECTORY [--validate|--traffic|--traffic-discard|--traffic-sweep|--traffic-sweep-fixed|--validate-traffic|--sync-probe|--validate-sync]\n' "$0" >&2
 	exit 2
 fi
 scene=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -21,7 +22,7 @@ driver=$(realpath -- "$1")
 export MESA_SHADER_CACHE_DISABLE=true VK_LOADER_LAYERS_DISABLE='~implicit~'
 unset VK_INSTANCE_LAYERS VK_LOADER_DEBUG MANGOHUD
 fragment=scene.frag
-if [[ $mode == *traffic* ]]; then fragment=traffic.frag; fi
+if [[ $mode == *traffic* || $mode == *sync* ]]; then fragment=traffic.frag; fi
 load_options=()
 case $mode in
 	--traffic-discard|--traffic-sweep) load_options=(--discard) ;;
@@ -38,6 +39,10 @@ if [[ $mode == --validate* ]]; then
 	export VK_LAYER_VALIDATE_SYNC=1
 	cases=('320 180 32')
 	if [[ $mode == --validate-traffic ]]; then cases=('320 180 8 1 2048' '320 180 0 2 256' '320 180 0 4 256 --discard' '320 180 0 4 256 --discard --fixed-target'); fi
+	if [[ $mode == --validate-sync ]]; then
+		cases=('320 180 0 4 256 --discard --sync-broad' '320 180 0 4 256 --discard --sync-color'
+		       '320 180 0 4 256 --discard --sync-grouped')
+	fi
 	for index in "${!cases[@]}"; do
 		read -r -a params <<< "${cases[index]}"
 		log=$out/validation-$index.log
@@ -54,17 +59,43 @@ if [[ $mode == --validate* ]]; then
 fi
 probe=(320 180 32)
 if [[ $mode == --traffic* ]]; then probe=(320 180 8 1 256); fi
+if [[ $mode == --sync-probe ]]; then probe=(320 180 0 4 256 --discard --sync-color); fi
 "$repo/scripts/verify-mesa" "$driver" vulkan 64 -- "${args[@]}" "${probe[@]}" > "$out/provenance.log" 2>&1
 grep -q '^PASS:' "$out/provenance.log"
 snapshot() {
 	date -u +%FT%TZ
 	cat /proc/loadavg
-	for f in /sys/firmware/acpi/platform_profile /sys/class/power_supply/*/online; do
+	for f in /sys/firmware/acpi/platform_profile /sys/class/power_supply/*/{online,status,capacity}; do
 		if [[ -r $f ]]; then printf '%s %s\n' "$f" "$(cat "$f")"; fi
 	done
 	if command -v sensors >/dev/null; then sensors | awk '/Package id/{print}'; fi
 }
 { uname -sr; printf 'driver=%s\nmode=%s\nINTEL_DEBUG=%s\n' "$driver" "${mode:-arithmetic}" "${INTEL_DEBUG:-}"; snapshot; } > "$out/setup.txt"
+if [[ $mode == --sync-probe ]]; then
+	printf 'block,width,height,scope,group,gpu_ns_per_draw\n' > "$out/frames.csv"
+	scopes=(broad color grouped)
+	for block in 1 2 3; do
+		for dimensions in '1280 720' '1920 1080'; do
+			read -r width height <<< "$dimensions"
+			for index in "${!scopes[@]}"; do
+				scope=${scopes[(index + block - 1) % ${#scopes[@]}]}
+				log=$out/$block-${width}x$height-$scope.log
+				timeout 8s "$repo/scripts/with-mesa" "$driver" vulkan 64 -- "${args[@]}" \
+					"$width" "$height" 0 4 256 --discard "--sync-$scope" > "$log"
+				[[ $(grep -c '^sync,' "$log") == 6 ]]
+				grep -Fq "PASS: $((width * height)) pixels" "$log"
+				sed -n "s/^sync,/$block,/p" "$log" >> "$out/frames.csv"
+			done
+		done
+	done
+	for scope in "${scopes[@]}"; do
+		INTEL_DEBUG=pc timeout 8s "$repo/scripts/with-mesa" "$driver" vulkan 64 -- "${args[@]}" \
+			320 180 0 4 256 --discard "--sync-$scope" > "$out/trace-$scope.log" 2>&1
+		grep -Fq 'PASS: 57600 pixels' "$out/trace-$scope.log"
+	done
+	snapshot >> "$out/setup.txt"
+	exit 0
+fi
 header=block,width,height,iterations,frame,gpu_ns
 marker=sample
 cases=('640 360 0' '1280 720 0' '1920 1080 0' '1280 720 32' '1280 720 128')
