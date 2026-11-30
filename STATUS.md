@@ -48,4 +48,4 @@ The first pipeline cache hit maps an ANV shader buffer on the lab's i915 system.
 
 ## Next work
 
-For sustained GPU performance work without a game, add an offscreen graphics workload with pixel checks and GPU timestamps. Exercise shader-heavy and bandwidth-heavy variants separately before choosing a driver change. M4 remains open for a repeatable Proton game scene.
+Start M6 with a headless, offscreen Vulkan scene. Check pixels and measure GPU time per frame on the unpatched Intel-only control. Sweep shader work at fixed resolution, then sweep resolution at fixed shader work. Use repeatable scaling to choose a patch target. U1 is deferred for wider validation. M4 remains open for a repeatable Proton game scene.
