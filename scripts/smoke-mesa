@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Verify the 64-bit ANV and Iris smoke workloads on the lab GPU.
+set -euo pipefail
+export LC_ALL=C
+if [[ $# != 2 || ! -d $2 ]]; then
+	printf 'Usage: %s MESA_PREFIX EXISTING_OUTPUT_DIRECTORY\n' "$0" >&2
+	exit 2
+fi
+prefix=$(realpath -e -- "$1")
+output=$2
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+icd=$prefix/share/vulkan/icd.d/intel_icd.x86_64.json
+
+"$scripts/verify-mesa" "$prefix" vulkan 64 -- vulkaninfo --summary > "$output/anv.log" 2>&1
+grep -Eq 'deviceID[[:space:]]*=[[:space:]]*0x46a6' "$output/anv.log"
+grep -Eq 'driverID[[:space:]]*=[[:space:]]*DRIVER_ID_INTEL_OPEN_SOURCE_MESA' "$output/anv.log"
+
+"$scripts/with-mesa" "$prefix" glx 64 -- env LD_DEBUG=files glxinfo -B > "$output/iris.log" 2>&1
+grep -Eq 'Accelerated:[[:space:]]*yes' "$output/iris.log"
+grep -Eq 'Device:.*ADL GT2.*\(0x46a6\)' "$output/iris.log"
+
+# Require both the Mesa GLX vendor and Gallium backend from the requested output.
+for name in libGLX_mesa libgallium; do
+	found=false
+	while IFS= read -r path; do
+		[[ $path = /* && -f $path ]] || continue
+		expected=$prefix/lib/${path##*/}
+		[[ -f $expected ]] || continue
+		if [[ $(realpath -e -- "$path") == "$(realpath -e -- "$expected")" ]]; then
+			found=true
+			break
+		fi
+	done < <(sed -n "s/.*calling init: \(.*\/$name[^/]*\)$/\1/p" "$output/iris.log")
+	if [[ $found != true ]]; then
+		printf 'GLX did not initialize %s from %s\n' "$name" "$prefix" >&2
+		exit 1
+	fi
+done
+
+"$scripts/../benchmarks/workloads/packed-dot/run.sh" "$icd" --execute |
+	tee "$output/packed-dot.log"
+printf 'PASS: ANV and Iris smoke checks for %s\n' "$prefix"

@@ -28,6 +28,10 @@ M1 is complete. The signed packed recurrence took about 85–86 µs at the media
 
 M2 is complete. The native i386 probe and both Sniper probes selected the matching system ANV 26.3.1 libraries for PCI 8086:46a6. Sniper's i386 device draw check passed. These results cover the probes and selected runtime. Verify actual driver and device selection for each game. See the [provenance report](benchmarks/experiments/vulkan-driver-provenance.md).
 
+## Intel-only Mesa control
+
+M3 is complete. The 64-bit lab package built from the pinned Mesa 26.3.1 source with the ANV and Iris drivers. The package disables the Gallium VA frontend because the selected drivers do not support it. The loader checks and all 48 packed-dot output checks passed. Use the ignored `result-mesa-control` link for a patch comparison. See the [build report](reports/mesa-intel-control.md).
+
 ## Next work
 
-M3 prepares an unpatched Intel-only Mesa control. M4 can proceed with a native scene and one repeatable Proton scene. The remaining work and completion criteria are in the [roadmap](ROADMAP.md).
+M4 establishes repeatable native and Proton scene baselines. The remaining work and completion criteria are in the [roadmap](ROADMAP.md).

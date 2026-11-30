@@ -4,6 +4,8 @@ let
     galliumDrivers = [ "iris" ];
     vulkanDrivers = [ "intel" ];
   }).overrideAttrs (old: {
+    # Iris does not implement the Gallium VA frontend.
+    mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Dgallium-va=disabled" ];
     patches = (old.patches or [ ]) ++ experimentPatches;
   });
 in {
