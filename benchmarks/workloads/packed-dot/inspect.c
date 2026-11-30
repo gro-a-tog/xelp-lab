@@ -1,7 +1,10 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <vulkan/vulkan.h>
 
 static void check(VkResult result, const char *call)
@@ -24,7 +27,7 @@ static void *allocate(size_t count, size_t size)
 	return data;
 }
 
-static uint32_t *read_shader(const char *path, size_t *size)
+static void *read_binary(const char *path, size_t *size)
 {
 	FILE *file = fopen(path, "rb");
 	if (!file || fseek(file, 0, SEEK_END)) {
@@ -32,17 +35,17 @@ static uint32_t *read_shader(const char *path, size_t *size)
 		exit(EXIT_FAILURE);
 	}
 	long bytes = ftell(file);
-	if (bytes < 20 || bytes % 4 || fseek(file, 0, SEEK_SET)) {
-		fprintf(stderr, "Invalid SPIR-V file size for %s\n", path);
+	if (bytes <= 0 || fseek(file, 0, SEEK_SET)) {
+		fprintf(stderr, "Invalid file size for %s\n", path);
 		exit(EXIT_FAILURE);
 	}
 	*size = (size_t)bytes;
-	uint32_t *code = allocate(*size, 1);
-	if (fread(code, 1, *size, file) != *size || fclose(file)) {
+	void *data = allocate(*size, 1);
+	if (fread(data, 1, *size, file) != *size || fclose(file)) {
 		fprintf(stderr, "Cannot read %s\n", path);
 		exit(EXIT_FAILURE);
 	}
-	return code;
+	return data;
 }
 
 static void dump_pipeline(VkDevice device, VkPipeline pipeline)
@@ -94,7 +97,7 @@ static void dump_pipeline(VkDevice device, VkPipeline pipeline)
 static void execute_cases(VkPhysicalDevice physical, VkDevice device, uint32_t family,
 			  VkDescriptorSetLayout set_layout, VkPipelineLayout layout,
 			  VkPipeline pipeline, const char *mode, uint32_t timestamp_bits,
-			  float timestamp_period)
+			  float timestamp_period, uint32_t signed_offset)
 {
 	/* Each row contains two packed operands, accumulator, and six results. */
 	static const uint32_t cases[][9] = {
@@ -294,6 +297,8 @@ static void execute_cases(VkPhysicalDevice physical, VkDevice device, uint32_t f
 			if (saturated > max)
 				saturated = max;
 			uint32_t expected[] = { (uint32_t)dot[op], (uint32_t)saturated };
+			if (op == 0)
+				expected[0] += signed_offset;
 			for (unsigned sat = 0; sat < 2; sat++) {
 				uint32_t actual = results[row][3 + op + 3 * sat];
 				if (actual != expected[sat]) {
@@ -327,13 +332,109 @@ static void execute_cases(VkPhysicalDevice physical, VkDevice device, uint32_t f
 	}
 }
 
+static uint64_t monotonic_ns(void)
+{
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now)) {
+		perror("clock_gettime");
+		exit(EXIT_FAILURE);
+	}
+	return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
+
+static void benchmark_cache(VkPhysicalDevice physical, VkDevice device, uint32_t family,
+			    VkDescriptorSetLayout set, VkComputePipelineCreateInfo pipeline_info,
+			    const char *cache_path, int reuse, int reverse)
+{
+	enum { pipeline_count = 48 };
+	size_t initial_size = 0;
+	void *initial_data = reuse ? read_binary(cache_path, &initial_size) : NULL;
+	VkPipelineCacheCreateInfo cache_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+		.initialDataSize = initial_size,
+		.pInitialData = initial_data,
+	};
+	VkPipelineCache cache;
+	CHECK(vkCreatePipelineCache(device, &cache_info, NULL, &cache));
+	free(initial_data);
+
+	VkSpecializationMapEntry entry = { .constantID = 0, .size = sizeof(uint32_t) };
+	uint32_t offset = 0;
+	VkSpecializationInfo specialization = {
+		.mapEntryCount = 1, .pMapEntries = &entry,
+		.dataSize = sizeof(offset), .pData = &offset,
+	};
+	VkPipelineCreationFeedback feedback;
+	VkPipelineCreationFeedbackCreateInfo feedback_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO,
+		.pPipelineCreationFeedback = &feedback,
+	};
+	pipeline_info.pNext = &feedback_info;
+	pipeline_info.stage.pSpecializationInfo = &specialization;
+	VkPipeline pipelines[pipeline_count];
+	VkPipelineCreationFeedback feedback_by_pipeline[pipeline_count];
+	uint64_t elapsed_ns[pipeline_count];
+
+	for (uint32_t index = 0; index < pipeline_count; index++) {
+		offset = reverse ? pipeline_count - 1 - index : index;
+		feedback = (VkPipelineCreationFeedback){0};
+		uint64_t start = monotonic_ns();
+		VkResult result = vkCreateComputePipelines(device, cache, 1, &pipeline_info, NULL,
+							 &pipelines[index]);
+		elapsed_ns[index] = monotonic_ns() - start;
+		CHECK(result);
+		feedback_by_pipeline[index] = feedback;
+	}
+
+	for (uint32_t index = 0; index < pipeline_count; index++) {
+		feedback = feedback_by_pipeline[index];
+		int valid = !!(feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT);
+		int hit = valid && !!(feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT);
+		printf("pipeline,%u,%llu,%d,%d\n", reverse ? pipeline_count - 1 - index : index,
+		       (unsigned long long)elapsed_ns[index], valid, hit);
+	}
+
+	/* These dispatches do not contribute to pipeline creation timings. */
+	execute_cases(physical, device, family, set, pipeline_info.layout, pipelines[0],
+		      "--execute", 0, 0, reverse ? pipeline_count - 1 : 0);
+	execute_cases(physical, device, family, set, pipeline_info.layout, pipelines[pipeline_count - 1],
+		      "--execute", 0, 0, reverse ? 0 : pipeline_count - 1);
+
+	size_t cache_size = 0;
+	CHECK(vkGetPipelineCacheData(device, cache, &cache_size, NULL));
+	if (!reuse) {
+		void *data = allocate(cache_size, 1);
+		CHECK(vkGetPipelineCacheData(device, cache, &cache_size, data));
+		FILE *file = fopen(cache_path, "wbx");
+		if (!file) {
+			perror(cache_path);
+			exit(EXIT_FAILURE);
+		}
+		size_t written = fwrite(data, 1, cache_size, file);
+		int close_result = fclose(file);
+		if (written != cache_size || close_result) {
+			fprintf(stderr, "Cannot write cache %s\n", cache_path);
+			exit(EXIT_FAILURE);
+		}
+		free(data);
+	}
+	printf("cache,%zu,%zu\n", initial_size, cache_size);
+	for (uint32_t index = 0; index < pipeline_count; index++)
+		vkDestroyPipeline(device, pipelines[index], NULL);
+	vkDestroyPipelineCache(device, cache, NULL);
+}
+
 int main(int argc, char **argv)
 {
 	const int timed = argc == 3 &&
 		(!strcmp(argv[2], "--dot") || !strcmp(argv[2], "--control"));
-	const int execute = timed || (argc == 3 && !strcmp(argv[2], "--execute"));
+	const int reverse = argc == 5 && !strcmp(argv[4], "--reverse");
+	const int cache_arguments = argc == 4 || reverse;
+	const int reuse_cache = cache_arguments && !strcmp(argv[2], "--cache-reuse");
+	const int cache_benchmark = reuse_cache || (cache_arguments && !strcmp(argv[2], "--cache-fresh"));
+	const int execute = cache_benchmark || timed || (argc == 3 && !strcmp(argv[2], "--execute"));
 	if (argc != 2 && !execute) {
-		fprintf(stderr, "Usage: %s shader.spv [--execute|--dot|--control]\n", argv[0]);
+		fprintf(stderr, "Usage: %s shader.spv [--execute|--dot|--control|--cache-fresh FILE|--cache-reuse FILE] [--reverse]\n", argv[0]);
 		return EXIT_FAILURE;
 	}
 	VkApplicationInfo app = {
@@ -434,7 +535,12 @@ int main(int argc, char **argv)
 	VkShaderModuleCreateInfo shader_info = {
 		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
 	};
-	uint32_t *code = read_shader(argv[1], &shader_info.codeSize);
+	uint32_t *code = read_binary(argv[1], &shader_info.codeSize);
+	if (shader_info.codeSize < 20 || shader_info.codeSize % sizeof(*code)) {
+		fprintf(stderr, "Invalid SPIR-V file size for %s\n", argv[1]);
+		free(code);
+		return EXIT_FAILURE;
+	}
 	shader_info.pCode = code;
 	VkShaderModule shader;
 	CHECK(vkCreateShaderModule(device, &shader_info, NULL, &shader));
@@ -450,14 +556,18 @@ int main(int argc, char **argv)
 		},
 		.layout = layout,
 	};
-	VkPipeline pipeline;
-	CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &pipeline));
-	if (execute)
-		execute_cases(physical_device, device, family, set, layout, pipeline, argv[2],
-			      timestamp_bits, properties.properties.limits.timestampPeriod);
-	else
-		dump_pipeline(device, pipeline);
-	vkDestroyPipeline(device, pipeline, NULL);
+	if (cache_benchmark) {
+		benchmark_cache(physical_device, device, family, set, pipeline_info, argv[3], reuse_cache, reverse);
+	} else {
+		VkPipeline pipeline;
+		CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &pipeline));
+		if (execute)
+			execute_cases(physical_device, device, family, set, layout, pipeline, argv[2],
+				      timestamp_bits, properties.properties.limits.timestampPeriod, 0);
+		else
+			dump_pipeline(device, pipeline);
+		vkDestroyPipeline(device, pipeline, NULL);
+	}
 	vkDestroyShaderModule(device, shader, NULL);
 	vkDestroyPipelineLayout(device, layout, NULL);
 	vkDestroyDescriptorSetLayout(device, set, NULL);

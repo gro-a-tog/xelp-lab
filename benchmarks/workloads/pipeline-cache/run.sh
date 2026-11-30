@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Compare empty and serialized application pipeline caches in separate processes.
+set -euo pipefail
+export LC_ALL=C
+if [[ $# -lt 3 || $# -gt 4 || ! -d $1 || ! -d $2 || ! -d $3 || ( $# == 4 && $4 != --reverse ) ]]; then
+	printf 'Usage: %s STOCK_MESA LAB_MESA EXISTING_OUTPUT_DIRECTORY [--reverse]\n' "$0" >&2
+	exit 2
+fi
+workload=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+packed=$workload/../packed-dot
+repo=$(realpath "$workload/../../..")
+stock=$(realpath -- "$1")
+lab=$(realpath -- "$2")
+out=$(realpath -- "$3")
+order_option=("${@:4}")
+if [[ -e $out/pipelines.csv || -e $out/cache-sizes.csv ]]; then
+	printf 'Use a new output directory to keep existing measurements.\n' >&2
+	exit 2
+fi
+build=$(mktemp -d)
+trap 'rm -rf -- "$build"' EXIT
+export MESA_SHADER_CACHE_DISABLE=true
+unset VK_INSTANCE_LAYERS MANGOHUD DXVK_HUD
+export VK_LOADER_LAYERS_DISABLE='~implicit~'
+
+snapshot() {
+	date -u +%FT%TZ
+	awk '/^Cpus_allowed_list:/{print}' /proc/self/status
+	cat /proc/loadavg
+	if command -v sensors >/dev/null; then sensors | awk '/Package id/{print}'; fi
+}
+{
+	uname -sr
+	printf 'stock=%s\nlab=%s\n' "$stock" "$lab"
+	snapshot
+} > "$out/setup.txt"
+
+# Add a specialization constant to a checked result. Each variant must write a different value.
+awk '
+	/^OpDecorate %block/ { print "OpDecorate %offset SpecId 0" }
+	/^%block =/ { print "%offset = OpSpecConstant %i 0" }
+	/^%out3 =/ {
+		print "%adjusted = OpIAdd %i %r3 %offset"
+		print "%out3 = OpBitcast %u %adjusted"
+		next
+	}
+	{ print }
+' "$packed/correctness.spvasm" > "$build/cache.spvasm"
+spirv-as --target-env vulkan1.3 -o "$build/cache.spv" "$build/cache.spvasm"
+spirv-val --target-env vulkan1.3 "$build/cache.spv"
+cc -O2 -std=c11 -Wall -Wextra -Werror -o "$build/inspect" "$packed/inspect.c" \
+	$(pkg-config --cflags --libs vulkan)
+
+for name in stock lab; do
+	driver=${!name}
+	"$repo/scripts/verify-mesa" "$driver" vulkan 64 -- \
+		"$build/inspect" "$build/cache.spv" --execute > "$out/$name-provenance.log" 2>&1
+	grep -Fq 'PCI 8086:46a6' "$out/$name-provenance.log"
+done
+
+printf 'block,driver,cache,variant,wall_ns,feedback_valid,app_cache_hit\n' > "$out/pipelines.csv"
+printf 'block,driver,cache,initial_bytes,result_bytes\n' > "$out/cache-sizes.csv"
+for block in {1..6}; do
+	if ((block % 2)); then order=(stock lab); else order=(lab stock); fi
+	for name in "${order[@]}"; do
+		driver=${!name}
+		run=$out/$block-$name
+		mkdir -- "$run"
+		for mode in fresh reuse; do
+			log=$run/$mode.log
+			timeout 20s "$repo/scripts/with-mesa" "$driver" vulkan 64 -- \
+				"$build/inspect" "$build/cache.spv" "--cache-$mode" "$run/pipelines.bin" "${order_option[@]}" > "$log"
+			[[ $(grep -c '^PASS:' "$log") == 2 ]]
+			[[ $(grep -c '^pipeline,' "$log") == 48 ]]
+			sed -n "s/^pipeline,/$block,$name,$mode,/p" "$log" >> "$out/pipelines.csv"
+			sed -n "s/^cache,/$block,$name,$mode,/p" "$log" >> "$out/cache-sizes.csv"
+		done
+	done
+done
+snapshot >> "$out/setup.txt"

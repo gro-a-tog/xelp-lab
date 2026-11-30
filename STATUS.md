@@ -38,6 +38,10 @@ M4 is in progress. The native Vulkan cube and GLX gears baselines each ran three
 
 A separate Sniper cube run verified the [game capture wrapper](benchmarks/workloads/proton-scene/) with 180 frame intervals and the system ANV adapter. PAYDAY 3 is a candidate, but no unattended game replay was confirmed. The game scene and fresh versus reused game-run cache comparison are still open.
 
+## Headless pipeline cache
+
+M5 is complete. Both ANV 26.3.1 builds reported hits for every reused application-cache pipeline and no hits for the fresh batches. The median paired reduction in creation time was about 56–57× across the 48-call ascending batches. The first call remained the slowest with the variants reversed. The sample dispatches passed the CPU checks. See the [headless cache baseline](benchmarks/experiments/pipeline-cache.md).
+
 ## Next work
 
-Finish M4 with one repeatable Proton game scene. Use a separate driver identification run and at least three fresh/reused redirected-cache pairs. W1 and W2 can use these results to select a workload-specific investigation. See the [roadmap](ROADMAP.md).
+For game-free work, measure cache import and the first reused creation separately, then add a headless graphics pipeline case with pixel checks. M4 remains open for a repeatable Proton game scene.
