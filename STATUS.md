@@ -32,6 +32,12 @@ M2 is complete. The native i386 probe and both Sniper probes selected the matchi
 
 M3 is complete. The 64-bit lab package built from the pinned Mesa 26.3.1 source with the ANV and Iris drivers. The package disables the Gallium VA frontend because the selected drivers do not support it. The loader checks and all 48 packed-dot output checks passed. Use the ignored `result-mesa-control` link for a patch comparison. See the [build report](reports/mesa-intel-control.md).
 
+## Native scenes and Steam capture
+
+M4 is in progress. The native Vulkan cube and GLX gears baselines each ran three times per Mesa output with 800×600 requested windows. The actual processes loaded the intended libraries. Both scenes held about 60 FPS, and their per-run p99 ranges overlapped. See the [native baseline](benchmarks/baselines/native-scenes.md).
+
+A separate Sniper cube run verified the [game capture wrapper](benchmarks/workloads/proton-scene/) with 180 frame intervals and the system ANV adapter. PAYDAY 3 is a candidate, but no unattended game replay was confirmed. The game scene and fresh versus reused game-run cache comparison are still open.
+
 ## Next work
 
-M4 establishes repeatable native and Proton scene baselines. The remaining work and completion criteria are in the [roadmap](ROADMAP.md).
+Finish M4 with one repeatable Proton game scene. Use a separate driver identification run and at least three fresh/reused redirected-cache pairs. W1 and W2 can use these results to select a workload-specific investigation. See the [roadmap](ROADMAP.md).
