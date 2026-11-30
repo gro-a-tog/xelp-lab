@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <vulkan/vulkan.h>
 
 static void check(VkResult result, const char *call)
@@ -90,10 +91,171 @@ static void dump_pipeline(VkDevice device, VkPipeline pipeline)
 	}
 }
 
+static void execute_cases(VkPhysicalDevice physical, VkDevice device, uint32_t family,
+			  VkDescriptorSetLayout set_layout, VkPipelineLayout layout,
+			  VkPipeline pipeline)
+{
+	/* Each row contains two packed operands, accumulator, and six results. */
+	uint32_t rows[][9] = {
+		{0, 0, 0}, {0x01020304, 0x05060708, 23},
+		{0x80808080, 0x80808080, INT32_MAX},
+		{0x80808080, 0xffffffff, (uint32_t)INT32_MIN},
+		{0x80808080, 0x7f7f7f7f, (uint32_t)INT32_MIN},
+		{0xffffffff, 0xffffffff, UINT32_MAX},
+		{0x7f7f7f7f, 0xfffe8180, INT32_MAX},
+		{0x017f80ff, 0xf8027f80, 42},
+	};
+	const uint32_t row_count = sizeof(rows) / sizeof(rows[0]);
+
+	VkBufferCreateInfo buffer_info = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+		.size = sizeof(rows),
+		.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	};
+	VkBuffer buffer;
+	CHECK(vkCreateBuffer(device, &buffer_info, NULL, &buffer));
+	VkMemoryRequirements requirements;
+	vkGetBufferMemoryRequirements(device, buffer, &requirements);
+	VkPhysicalDeviceMemoryProperties memory_properties;
+	vkGetPhysicalDeviceMemoryProperties(physical, &memory_properties);
+	const VkMemoryPropertyFlags required =
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	uint32_t type = 0;
+	while (type < memory_properties.memoryTypeCount &&
+	       (!(requirements.memoryTypeBits & (1u << type)) ||
+		(memory_properties.memoryTypes[type].propertyFlags & required) != required))
+		type++;
+	if (type == memory_properties.memoryTypeCount) {
+		fprintf(stderr, "No coherent host-visible buffer memory\n");
+		exit(EXIT_FAILURE);
+	}
+	VkMemoryAllocateInfo allocation = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = requirements.size,
+		.memoryTypeIndex = type,
+	};
+	VkDeviceMemory memory;
+	CHECK(vkAllocateMemory(device, &allocation, NULL, &memory));
+	CHECK(vkBindBufferMemory(device, buffer, memory, 0));
+	void *mapped;
+	CHECK(vkMapMemory(device, memory, 0, sizeof(rows), 0, &mapped));
+	for (uint32_t row = 0; row < row_count; row++)
+		for (uint32_t col = 3; col < 9; col++)
+			rows[row][col] = 0xdeadbeef;
+	memcpy(mapped, rows, sizeof(rows));
+
+	VkDescriptorPoolSize pool_size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
+	VkDescriptorPoolCreateInfo pool_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size,
+	};
+	VkDescriptorPool pool;
+	CHECK(vkCreateDescriptorPool(device, &pool_info, NULL, &pool));
+	VkDescriptorSetAllocateInfo set_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+		.descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &set_layout,
+	};
+	VkDescriptorSet set;
+	CHECK(vkAllocateDescriptorSets(device, &set_info, &set));
+	VkDescriptorBufferInfo descriptor = { .buffer = buffer, .range = sizeof(rows) };
+	VkWriteDescriptorSet write = {
+		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+		.dstSet = set, .descriptorCount = 1,
+		.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &descriptor,
+	};
+	vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+
+	VkCommandPoolCreateInfo command_pool_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
+	};
+	VkCommandPool command_pool;
+	CHECK(vkCreateCommandPool(device, &command_pool_info, NULL, &command_pool));
+	VkCommandBufferAllocateInfo command_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = command_pool, .commandBufferCount = 1,
+	};
+	VkCommandBuffer command;
+	CHECK(vkAllocateCommandBuffers(device, &command_info, &command));
+	VkCommandBufferBeginInfo begin = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+	CHECK(vkBeginCommandBuffer(command, &begin));
+	vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+	vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+	vkCmdDispatch(command, row_count, 1, 1);
+	VkMemoryBarrier barrier = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+		.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+		.dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+	};
+	vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+			     VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
+	CHECK(vkEndCommandBuffer(command));
+
+	VkQueue queue;
+	vkGetDeviceQueue(device, family, 0, &queue);
+	VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+	VkFence fence;
+	CHECK(vkCreateFence(device, &fence_info, NULL, &fence));
+	VkSubmitInfo submit = {
+		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+		.commandBufferCount = 1, .pCommandBuffers = &command,
+	};
+	CHECK(vkQueueSubmit(queue, 1, &submit, fence));
+	CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_C(2000000000)));
+
+	const uint32_t (*results)[9] = mapped;
+	unsigned failures = 0;
+	for (uint32_t row = 0; row < row_count; row++) {
+		int64_t dot[3] = {0};
+		for (unsigned shift = 0; shift < 32; shift += 8) {
+			int64_t a = (rows[row][0] >> shift) & 255u;
+			int64_t b = (rows[row][1] >> shift) & 255u;
+			int64_t signed_a = a >= 128 ? a - 256 : a;
+			int64_t signed_b = b >= 128 ? b - 256 : b;
+			dot[0] += signed_a * signed_b;
+			dot[1] += a * b;
+			dot[2] += signed_a * b;
+		}
+		for (unsigned op = 0; op < 3; op++) {
+			int64_t acc = rows[row][2];
+			if (op != 1 && acc > INT32_MAX)
+				acc -= INT64_C(4294967296);
+			int64_t saturated = dot[op] + acc;
+			int64_t min = op == 1 ? 0 : INT32_MIN;
+			int64_t max = op == 1 ? UINT32_MAX : INT32_MAX;
+			if (saturated < min)
+				saturated = min;
+			if (saturated > max)
+				saturated = max;
+			uint32_t expected[] = { (uint32_t)dot[op], (uint32_t)saturated };
+			for (unsigned sat = 0; sat < 2; sat++) {
+				uint32_t actual = results[row][3 + op + 3 * sat];
+				if (actual != expected[sat]) {
+					fprintf(stderr, "Row %u op %u saturating %u: got %08x expected %08x\n",
+						row, op, sat, actual, expected[sat]);
+					failures++;
+				}
+			}
+		}
+	}
+	vkDestroyFence(device, fence, NULL);
+	vkDestroyCommandPool(device, command_pool, NULL);
+	vkDestroyDescriptorPool(device, pool, NULL);
+	vkUnmapMemory(device, memory);
+	vkDestroyBuffer(device, buffer, NULL);
+	vkFreeMemory(device, memory, NULL);
+	if (failures)
+		exit(EXIT_FAILURE);
+	printf("PASS: %u packed dot results match the CPU reference\n", row_count * 6);
+}
+
 int main(int argc, char **argv)
 {
-	if (argc != 2) {
-		fprintf(stderr, "Usage: %s shader.spv\n", argv[0]);
+	const int execute = argc == 3 && !strcmp(argv[2], "--execute");
+	if (argc != 2 && !execute) {
+		fprintf(stderr, "Usage: %s shader.spv [--execute]\n", argv[0]);
 		return EXIT_FAILURE;
 	}
 	VkApplicationInfo app = {
@@ -161,11 +323,11 @@ int main(int argc, char **argv)
 	const char *extension = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
 	VkDeviceCreateInfo device_info = {
 		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-		.pNext = &executable,
+		.pNext = execute ? (void *)&dot : (void *)&executable,
 		.queueCreateInfoCount = 1,
 		.pQueueCreateInfos = &queue,
-		.enabledExtensionCount = 1,
-		.ppEnabledExtensionNames = &extension,
+		.enabledExtensionCount = execute ? 0 : 1,
+		.ppEnabledExtensionNames = execute ? NULL : &extension,
 	};
 	VkDevice device;
 	CHECK(vkCreateDevice(physical_device, &device_info, NULL, &device));
@@ -199,7 +361,7 @@ int main(int argc, char **argv)
 	free(code);
 	VkComputePipelineCreateInfo pipeline_info = {
 		.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-		.flags = VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR,
+		.flags = execute ? 0 : VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR,
 		.stage = {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_COMPUTE_BIT,
@@ -210,7 +372,10 @@ int main(int argc, char **argv)
 	};
 	VkPipeline pipeline;
 	CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &pipeline));
-	dump_pipeline(device, pipeline);
+	if (execute)
+		execute_cases(physical_device, device, family, set, layout, pipeline);
+	else
+		dump_pipeline(device, pipeline);
 	vkDestroyPipeline(device, pipeline, NULL);
 	vkDestroyShaderModule(device, shader, NULL);
 	vkDestroyPipelineLayout(device, layout, NULL);

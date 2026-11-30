@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 || ! -r $1 ]]; then
-	printf 'Usage: %s /path/to/intel_icd.x86_64.json\n' "$0" >&2
+if [[ $# -lt 1 || $# -gt 2 || ! -r $1 || ( $# == 2 && $2 != --execute ) ]]; then
+	printf 'Usage: %s /path/to/intel_icd.x86_64.json [--execute]\n' "$0" >&2
 	exit 2
 fi
 
@@ -11,11 +11,19 @@ workload=$(dirname -- "${BASH_SOURCE[0]}")
 build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
 
-spirv-as --target-env vulkan1.3 -o "$build/packed.spv" "$workload/packed.spvasm"
+shader=packed
+if [[ $# == 2 ]]; then shader=correctness; fi
+spirv-as --target-env vulkan1.3 -o "$build/packed.spv" "$workload/$shader.spvasm"
 spirv-val --target-env vulkan1.3 "$build/packed.spv"
 cc -std=c11 -Wall -Wextra -Werror -o "$build/inspect" "$workload/inspect.c" \
 	$(pkg-config --cflags --libs vulkan)
 
+unset VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
+if [[ $# == 2 ]]; then
+	VK_DRIVER_FILES="$icd" MESA_SHADER_CACHE_DISABLE=true \
+		"$build/inspect" "$build/packed.spv" --execute
+	exit
+fi
 VK_DRIVER_FILES="$icd" MESA_SHADER_CACHE_DISABLE=true \
 	"$build/inspect" "$build/packed.spv" | tee "$build/compiled.txt"
 if ! awk '

@@ -39,7 +39,7 @@ dp4a (8) r3:d r1<0>:d r2:d r3<1>:d {$0.dst}
 **Disposition.** ANV generated native `DP4A` for this shader on both local
 builds. This rules out a blanket absence of native packed signed dot lowering.
 The historical XeSS workload has no captured shader, so its path remains
-unknown. Execution correctness, throughput and game
+unknown. Execution correctness for selected cases is tracked in the [execution check](../../benchmarks/experiments/packed-dot-correctness.md). Throughput and game
 performance remain unmeasured. See the [Mesa source trace](../source-map/mesa.md)
 for the generation gates and a prior saturating destination-type fix.
 

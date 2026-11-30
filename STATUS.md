@@ -13,10 +13,16 @@
 
 Flake evaluation, opt-in module evaluation, pinned dev shell, baseline package realization, native driver loader checks, i915 topology query, and the SPIR-V compiler probe ran locally. The Intel-only Mesa packages, debug build, and separate kernel are development outputs. The experimental Mesa dry run required custom compilation. No experimental build or boot was used for these baseline results.
 
-Steam pressure-vessel, 32-bit application loads, EGL, hardware execution correctness, performance, memory speed and interleave, and game-specific shader paths remain open.
+Steam pressure-vessel, 32-bit application loads, EGL, wider execution correctness, performance, memory speed and interleave, and game-specific shader paths remain open.
 
 ## Next investigation
 
-1. Run small signed, unsigned, mixed, and saturating packed-dot correctness cases against a CPU reference. Save one controlled GPU timestamp baseline after reviewing workload size.
+1. Establish a controlled GPU timestamp baseline using a larger output-checked packed-dot workload.
 2. Verify the 32-bit native and pressure-vessel driver paths with a bounded probe. Then select one reproducible real game or captured frame.
 3. Build the unpatched Intel-only 64-bit Mesa package before comparing any patch. Keep driver build options and shader-cache conditions identical in A/B runs.
+
+## Packed-dot execution check
+
+- Both local ANV builds passed 48 output comparisons against a scalar CPU reference. The test covers signed, unsigned, and mixed inputs with and without saturating accumulation. The GPU ran one dispatch of eight single-invocation workgroups per driver.
+- This closes the initial execution check for the selected cases. It does not replace CTS or establish throughput. See [correctness results](benchmarks/experiments/packed-dot-correctness.md).
+- Next, use a larger output-checked workload for GPU timestamps and verify native 32-bit and container driver selection.

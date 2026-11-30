@@ -1,0 +1,82 @@
+; A workgroup handles one row of nine uint32 words.
+OpCapability Shader
+OpCapability DotProduct
+OpCapability DotProductInput4x8BitPacked
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %buf %gid
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %array ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %buf DescriptorSet 0
+OpDecorate %buf Binding 0
+%void = OpTypeVoid
+%i = OpTypeInt 32 1
+%u = OpTypeInt 32 0
+%v3u = OpTypeVector %u 3
+%gid_ptr = OpTypePointer Input %v3u
+%gid = OpVariable %gid_ptr Input
+%array = OpTypeRuntimeArray %u
+%block = OpTypeStruct %array
+%block_ptr = OpTypePointer StorageBuffer %block
+%u_ptr = OpTypePointer StorageBuffer %u
+%buf = OpVariable %block_ptr StorageBuffer
+%fn = OpTypeFunction %void
+%c0 = OpConstant %u 0
+%c1 = OpConstant %u 1
+%c2 = OpConstant %u 2
+%c3 = OpConstant %u 3
+%c4 = OpConstant %u 4
+%c5 = OpConstant %u 5
+%c6 = OpConstant %u 6
+%c7 = OpConstant %u 7
+%c8 = OpConstant %u 8
+%c9 = OpConstant %u 9
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%ids = OpLoad %v3u %gid
+%x = OpCompositeExtract %u %ids 0
+%base = OpIMul %u %x %c9
+%idx0 = OpIAdd %u %base %c0
+%ptr0 = OpAccessChain %u_ptr %buf %c0 %idx0
+%idx1 = OpIAdd %u %base %c1
+%ptr1 = OpAccessChain %u_ptr %buf %c0 %idx1
+%idx2 = OpIAdd %u %base %c2
+%ptr2 = OpAccessChain %u_ptr %buf %c0 %idx2
+%idx3 = OpIAdd %u %base %c3
+%ptr3 = OpAccessChain %u_ptr %buf %c0 %idx3
+%idx4 = OpIAdd %u %base %c4
+%ptr4 = OpAccessChain %u_ptr %buf %c0 %idx4
+%idx5 = OpIAdd %u %base %c5
+%ptr5 = OpAccessChain %u_ptr %buf %c0 %idx5
+%idx6 = OpIAdd %u %base %c6
+%ptr6 = OpAccessChain %u_ptr %buf %c0 %idx6
+%idx7 = OpIAdd %u %base %c7
+%ptr7 = OpAccessChain %u_ptr %buf %c0 %idx7
+%idx8 = OpIAdd %u %base %c8
+%ptr8 = OpAccessChain %u_ptr %buf %c0 %idx8
+%a = OpLoad %u %ptr0
+%b = OpLoad %u %ptr1
+%acc = OpLoad %u %ptr2
+%ai = OpBitcast %i %a
+%bi = OpBitcast %i %b
+%acci = OpBitcast %i %acc
+%r3 = OpSDot %i %ai %bi PackedVectorFormat4x8Bit
+%out3 = OpBitcast %u %r3
+OpStore %ptr3 %out3
+%r4 = OpUDot %u %a %b PackedVectorFormat4x8Bit
+OpStore %ptr4 %r4
+%r5 = OpSUDot %i %ai %b PackedVectorFormat4x8Bit
+%out5 = OpBitcast %u %r5
+OpStore %ptr5 %out5
+%r6 = OpSDotAccSat %i %ai %bi %acci PackedVectorFormat4x8Bit
+%out6 = OpBitcast %u %r6
+OpStore %ptr6 %out6
+%r7 = OpUDotAccSat %u %a %b %acc PackedVectorFormat4x8Bit
+OpStore %ptr7 %r7
+%r8 = OpSUDotAccSat %i %ai %b %acci PackedVectorFormat4x8Bit
+%out8 = OpBitcast %u %r8
+OpStore %ptr8 %out8
+OpReturn
+OpFunctionEnd
