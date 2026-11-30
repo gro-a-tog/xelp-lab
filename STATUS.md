@@ -24,6 +24,10 @@ Steam pressure-vessel, 32-bit application loads, EGL, wider execution correctnes
 
 M1 is complete. The signed packed recurrence took about 85–86 µs at the median. The equivalent scalar recurrence took about 268 µs. All output checks passed. The packed shader ran faster in all 24 paired blocks. Assembly confirmed distinct arithmetic paths. This result supports native lowering for this workload. It does not establish peak instruction throughput. See the [timing report](benchmarks/experiments/packed-dot-timing.md).
 
+## Vulkan driver provenance
+
+M2 is complete. The native i386 probe and both Sniper probes selected the matching system ANV 26.3.1 libraries for PCI 8086:46a6. Sniper's i386 device draw check passed. These results cover the probes and selected runtime. Verify actual driver and device selection for each game. See the [provenance report](benchmarks/experiments/vulkan-driver-provenance.md).
+
 ## Next work
 
-M2 verifies native 32-bit and Steam runtime driver selection. M3 prepares an unpatched Intel-only Mesa control. The remaining work and completion criteria are in the [roadmap](ROADMAP.md).
+M3 prepares an unpatched Intel-only Mesa control. M4 can proceed with a native scene and one repeatable Proton scene. The remaining work and completion criteria are in the [roadmap](ROADMAP.md).
