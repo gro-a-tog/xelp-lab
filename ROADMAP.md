@@ -1,21 +1,35 @@
 # Roadmap
 
-1. Establish the host profile, pinned source map, and development environment.
-2. Verify native and container driver selection. Establish correctness and repeatable performance baselines.
-3. Test isolated changes in ANV, Iris, NIR, the Intel compiler, and ISL.
-4. Trace app and translation-layer workloads, including UE5 and upscalers.
-5. Compare kernel paths only after userspace measurement is stable. Treat Xe as an independent experimental target.
-6. Prepare validated patches and optional system integration.
+The lab targets Alder Lake-P GT2 (`8086:46a6`, rev `0c`). Use the installed i915 and Mesa 26.3.1 as the system reference. The shell may select a different ANV build. Verify the loaded driver for each workload. See the [hardware profile](hardware/capabilities.md) and [baseline](benchmarks/baselines/initial.md).
 
-## Ranked investigations
+## Work queue
 
-| Order | Investigation and falsifier | Evidence and tradeoffs |
-| --- | --- | --- |
-| 1 | Check packed SPIR-V dot lowering. A validated packed signed shader that emits a scalar sequence instead of `dp4a` falsifies native selection for that shader. | Initial compile probe confirms native selection. Low cost and risk. Next test signed, unsigned, mixed, and saturating operations against CPU reference data. |
-| 2 | Test driver provenance per app. If native and Proton traces show the same intended driver, hidden driver selection cannot explain their differences. | The current shell selected an older Mesa. High measurement value and low risk. Steam container and 32-bit validation need separate work. |
-| 3 | Compare upscaling cost to rendering savings at fixed output resolution. GPU timestamps and a clean capture can disprove a compiler bottleneck. | Historical reports only. Potentially high practical value, moderate validation effort, workload-specific. No patch until shader and queue paths are identified. |
-| 4 | Compare cold and warm pipeline construction on the same replay. If warm runs stutter similarly while pipeline work is absent, pipeline compilation is unlikely to explain those spikes. | Test Fossilize feasibility and then compare pipeline counts, CPU time, and frame times. Low regression risk before patches. |
-| 5 | Trace GPU bandwidth and frequency through a repeatable long workload. Compare render scale and resource formats while tracking temperature. | UMA and power sharing are known context. Actual bottleneck unknown. Correctness risk rises if layout or synchronization changes are proposed. |
-| 6 | Characterize the HDMI HPD event and test a separate Xe kernel only after recovery review. | Polling was observed on i915. Xe is absent from the active kernel and needs an independent boot test. High validation and operational cost. |
+Start with M1. Run M2 independently when it does not interfere with timing. Update [STATUS.md](STATUS.md) after each work session. If a step is blocked, record the blocker and start the next independent step.
 
-Record unsuccessful experiments alongside accepted ones. Add a source revision, observable symptom, comparison, raw data location, and decision to each experiment.
+| ID | Status | Work | Completion evidence |
+| --- | --- | --- | --- |
+| F1 | Done | Inventory hardware, pin dependencies and sources, and verify native 64-bit ANV and GLX. | [Hardware profile](hardware/capabilities.md), [reference index](research/references/index.md), and [Nix workflow](nix/README.md). |
+| F2 | Done | Verify packed signed dot lowering and sample execution correctness. | Both Mesa builds emitted SIMD8 `dp4a` in the compile-only case. Both passed 48 output comparisons in the separate [execution check](benchmarks/experiments/packed-dot-correctness.md). |
+| M1 | Ready | Establish a GPU timestamp baseline for packed dot and scalar arithmetic. Extend the [packed-dot workload](benchmarks/workloads/packed-dot/) with a separate timed case. | CPU-checked outputs, compiled assembly for both variants, raw timestamp samples, and a report of repeatability or why the variants could not be isolated. |
+| M2 | Ready | Verify driver selection for a native 32-bit Vulkan probe. Then repeat inside one installed Steam runtime. Reuse [the native verifier](scripts/verify-mesa) where it applies. | Process width, GPU PCI ID, driver version, loaded library path and expected-prefix match for each tested runtime. Record container and arch gaps separately. |
+| M3 | Ready | Build the unpatched Intel-only 64-bit Mesa output with bounded concurrency. Verify ANV and Iris through the native launchers. | Exact output and derivation paths, loaded-library evidence, packed-dot correctness and GLX smoke result. Use this output as the patch control. |
+| M4 | After M2 | Select one repeatable native Vulkan scene and one available Proton scene. Record cold and warm frame times, render settings, and usable telemetry. Add a native OpenGL scene for Iris. | Reproduction steps, frame-time distributions, rendering smoke results, and repeated baseline variance for each scene. |
+| U1 | After M1 and M3 | Pick one userspace optimization supported by the evidence. Start with ANV or the Intel compiler if a captured path shows redundant work. Use Iris, NIR, or ISL if the evidence points there. | Responsible code and history, falsifiable hypothesis, one small patch, targeted correctness checks, and repeated stock–patched–stock results. |
+| W1 | After M4 | Attribute one upscaler slowdown to its actual SDK and shader path. Compare off/on at fixed output resolution. Record input resolution, upscaler GPU cost, and total frame time. | Reproducible scene and driver provenance. Show whether upscaling cost exceeds render savings. Keep frame generation separate. If the shader path is unavailable, record that gap. |
+| W2 | After M4 | Compare cold and warm pipeline creation and inspect frame spikes. Try Fossilize when a repeatable Vulkan capture exists. | Pipeline creation evidence aligned to frame times. If spikes persist without observable pipeline work, lower the priority of pipeline compilation for that scene. |
+| W3 | After M4 | Compare bandwidth and sustained clocks at two render scales. Sample GPU frequency, utilization and temperatures. | Repeated time series under matched power settings. If counters are unavailable or render scale changes several costs at once, report the attribution limit. |
+| K1 | Deferred | Trace the observed HDMI hotplug fallback and compare the active i915 path with the pinned Xe source. Prepare a separate kernel evaluation if a workload justifies it. | Passive logs and source comparison first. An actual Xe run requires a separate build, a reviewed [recovery plan](reports/kernel-recovery.md), and approval before activation. |
+| I1 | After U1 | Package validated patches and prepare an upstream-ready record. | Patch series, change rationale, reproducible builds, regression checks, measured results, and known limits. Publishing requires approval. |
+
+## M1 run plan
+
+1. Query the compute queue for timestamp support. Record timestamp period and valid bits. Use elapsed GPU timestamps with wrap handling. Keep trace and assembly capture out of timed runs.
+2. Use bounded packed and scalar-equivalent compute shaders with the same data, workgroup size, buffer traffic, and output checks. Use the CPU reference from F2 to validate both variants. Check final assembly. If the compiler emits `dp4a` for both variants, report that the control cannot isolate instruction choice.
+3. Warm each variant. Alternate batches and measure each batch separately. Begin with short workloads and keep the workload size explicit. Record clocks and starting temperature when available. Use a launch-only or minimal-work control to identify dispatch cost. If dispatch cost dominates or run variation overlaps the apparent difference, record the result as inconclusive.
+4. Save raw samples locally and record the driver identity, dispatch dimensions, work per invocation, assembly, correctness, median and spread in an experiment report. Follow the [measurement protocol](benchmarks/README.md). Advance to a game or compiler patch only when the relevant path shows a measurable problem.
+
+## Decision rules
+
+- Keep the installed system read-only. Use per-process driver selection. Obtain approval before privileged, system-wide, or disruptive work.
+- Require correctness before timing a patch. Compare with an unpatched build that uses the same build options. Treat effects within normal run variation as inconclusive.
+- Keep each experiment tied to a source revision, an observable problem, and a result that could disprove its hypothesis. Retain negative results and rank follow-up work by impact, evidence, regression risk, and validation cost.
