@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Check that the dynamic linker initialized the selected driver in the workload.
+# Returns failure if the workload fails or has no matching driver initialization.
+set -euo pipefail
+if [[ $# -lt 5 || $4 != -- ]]; then
+	printf 'Usage: %s DRIVER_PREFIX {vulkan|glx} {64|32} -- COMMAND [ARG...]\n' "$0" >&2
+	exit 2
+fi
+prefix=$(realpath -e -- "$1")
+case $2 in
+	vulkan)
+		case $3 in
+			64) arch=x86_64 ;;
+			32) arch=i686 ;;
+			*) exit 2 ;;
+		esac
+		icd=$prefix/share/vulkan/icd.d/intel_icd.$arch.json
+		library=$(jq -er '.ICD.library_path' "$icd")
+		case $library in
+			/*) ;;
+			*/*) library=${icd%/*}/$library ;;
+			*) library=$prefix/lib/$library ;;
+		esac
+		;;
+	glx) library=$prefix/lib/libGLX_mesa.so.0 ;;
+	*) exit 2 ;;
+esac
+expected=$(realpath -e -- "$library")
+trace=$(mktemp -d)
+trap 'rm -r -- "$trace"' EXIT
+
+"$(dirname -- "$0")/with-mesa" "$1" "$2" "$3" -- \
+	env LD_DEBUG=files LD_DEBUG_OUTPUT="$trace/linker" "${@:5}"
+
+shopt -s nullglob
+for log in "$trace"/linker.*; do
+	while IFS= read -r candidate; do
+		[[ $candidate = /* ]] || continue
+		actual=$(realpath -e -- "$candidate") || continue
+		if [[ $actual == "$expected" ]]; then
+			printf 'Verified driver initialization (PID %s): %s\n' "${log##*.}" "$actual" >&2
+			exit 0
+		fi
+	done < <(sed -n 's/.*calling init: \(.*\)$/\1/p' "$log")
+done
+printf 'Driver initialization missing: %s\n' "$expected" >&2
+exit 1

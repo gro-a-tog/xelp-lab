@@ -1,0 +1,11 @@
+name	url	commit	scope
+mesa	https://gitlab.freedesktop.org/mesa/mesa.git	fec8830e9c94b1d67f3d8469467d5529fb2978cd	Mesa 26.3.1
+linux	https://github.com/torvalds/linux.git	c03c1a14507dfaf8b856c2608f9ac216021fc222	v7.3 architecture comparison
+linux-zen	https://github.com/zen-kernel/zen-kernel.git	27ec9933d051d2d3b6ce15ab5776f1c0495f5080	v7.3.5-zen1 upstream base
+dxvk	https://github.com/doitsujin/dxvk.git	3ae9055e2158d3d21e3cbc3756b5b7786e6309e8	research snapshot
+vkd3d-proton	https://github.com/HansKristian-Work/vkd3d-proton.git	71cae091b06571e51446cf2a937f0b04c237c04d	research snapshot
+intel-graphics-compiler	https://github.com/intel/intel-graphics-compiler.git	5354eaa8c143ca53b8a7f8bf4119213c9f633c9c	research snapshot
+compute-runtime	https://github.com/intel/compute-runtime.git	14f943c9278445f4ab12c880aee59ecbb0eb2b24	research snapshot
+igt-gpu-tools	https://gitlab.freedesktop.org/drm/igt-gpu-tools.git	c9e2cc3119d91b1978582071b8b12a2082604b7c	research snapshot
+piglit	https://gitlab.freedesktop.org/mesa/piglit.git	fb2884b0835a25a1bd53f1163858c653d8b1c06d	research snapshot
+vk-gl-cts	https://github.com/KhronosGroup/VK-GL-CTS.git	05ca62dcffe1353d8e058a6a9d759e3fa1007449	research snapshot

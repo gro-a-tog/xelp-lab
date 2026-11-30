@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -eu
+[[ $# == 1 ]] || { printf 'Usage: %s RENDER_NODE\n' "$0" >&2; exit 2; }
+work=$(mktemp -d)
+trap 'rm -r -- "$work"' EXIT
+IFS=' ' read -r -a flags <<< "$(pkg-config --cflags libdrm)"
+"${CC:-cc}" -Wall -Wextra -Werror "${flags[@]}" \
+	"$(dirname -- "$0")/i915-topology.c" -o "$work/i915-topology"
+"$work/i915-topology" "$1"

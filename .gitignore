@@ -1,0 +1,10 @@
+/result
+/result-*
+/local/
+/upstream/checkouts/
+/research/references/local/
+/hardware/system-profile/local/
+/benchmarks/baselines/local/
+/benchmarks/experiments/local/
+/.cache/
+/upstream/mesa-research/

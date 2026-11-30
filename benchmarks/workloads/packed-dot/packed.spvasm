@@ -1,0 +1,35 @@
+; A data-dependent signed packed dot. The output store keeps the result live.
+               OpCapability Shader
+               OpCapability DotProduct
+               OpCapability DotProductInput4x8BitPacked
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %buffer
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %data Block
+               OpMemberDecorate %data 0 Offset 0
+               OpMemberDecorate %data 1 Offset 4
+               OpMemberDecorate %data 2 Offset 8
+               OpDecorate %buffer DescriptorSet 0
+               OpDecorate %buffer Binding 0
+       %void = OpTypeVoid
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+        %two = OpConstant %uint 2
+       %data = OpTypeStruct %int %int %int
+  %data_ptr = OpTypePointer StorageBuffer %data
+   %int_ptr = OpTypePointer StorageBuffer %int
+     %buffer = OpVariable %data_ptr StorageBuffer
+       %func = OpTypeFunction %void
+       %main = OpFunction %void None %func
+      %entry = OpLabel
+          %a = OpAccessChain %int_ptr %buffer %zero
+          %b = OpAccessChain %int_ptr %buffer %one
+        %out = OpAccessChain %int_ptr %buffer %two
+         %av = OpLoad %int %a
+         %bv = OpLoad %int %b
+        %dot = OpSDot %int %av %bv PackedVectorFormat4x8Bit
+               OpStore %out %dot
+               OpReturn
+               OpFunctionEnd

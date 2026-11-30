@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Select Mesa for a native application. Preserve the application's exit status.
+set -euo pipefail
+if [[ $# -lt 5 || $4 != -- ]]; then
+	printf 'Usage: %s DRIVER_PREFIX {vulkan|glx} {64|32} -- COMMAND [ARG...]\n' "$0" >&2
+	exit 2
+fi
+prefix=$(realpath -e -- "$1")
+api=$2
+case $3 in
+	64) arch=x86_64 ;;
+	32) arch=i686 ;;
+	*) printf 'Expected ELF width 64 or 32.\n' >&2; exit 2 ;;
+esac
+shift 4
+case $api in
+	vulkan)
+		icd=$prefix/share/vulkan/icd.d/intel_icd.$arch.json
+		[[ -r $icd ]] || { printf 'Missing Intel ICD: %s\n' "$icd" >&2; exit 2; }
+		unset VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
+		export VK_DRIVER_FILES=$icd
+		;;
+	glx)
+		[[ -r $prefix/lib/dri/iris_dri.so ]] ||
+			{ printf 'Missing Iris DRI library in %s\n' "$prefix" >&2; exit 2; }
+		unset LIBGL_ALWAYS_SOFTWARE LIBGL_ALWAYS_INDIRECT GALLIUM_DRIVER
+		export __GLX_VENDOR_LIBRARY_NAME=mesa
+		export MESA_LOADER_DRIVER_OVERRIDE=iris
+		export LIBGL_DRIVERS_PATH=$prefix/lib/dri
+		export LD_LIBRARY_PATH=$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+		;;
+	*) printf 'Expected API vulkan or glx.\n' >&2; exit 2 ;;
+esac
+exec "$@"

@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Print only selected hardware fields. Keep the full report local.
+set -u
+shopt -s nullglob
+export LC_ALL=C
+unset GLOBIGNORE
+shopt -u dotglob
+
+section() { printf '\n[%s]\n' "$1"; }
+read_fields() {
+	local field
+	for field in "$@"; do
+		[[ -f $field && -r $field ]] || continue
+		printf '%s: ' "$field"
+		cat -- "$field"
+	done
+}
+try() {
+	if command -v "$1" >/dev/null; then
+		timeout 20s "$@" || printf 'Probe failed: %s\n' "$1"
+	else
+		printf 'Tool unavailable: %s\n' "$1"
+	fi
+}
+
+section collection
+date -u +%FT%TZ
+uname -srmo
+try nixos-version --json
+try nix --version
+
+section cpu-memory
+lscpu | awk -F: '$1 ~ /^(Architecture|CPU\(s\)|On-line CPU\(s\) list|Model name|Thread\(s\) per core|Core\(s\) per socket|Socket\(s\)|NUMA node\(s\))$/'
+lscpu --extended=CPU,CORE,SOCKET,MAXMHZ 2>/dev/null
+awk '/^MemTotal:/' /proc/meminfo
+if command -v dmidecode >/dev/null; then
+	dmidecode --type memory 2>/dev/null |
+		awk '/^[[:space:]]*(Size|Locator|Bank Locator|Type|Speed|Configured Memory Speed):/'
+fi
+printf 'Memory channel mode requires corroboration from controller or platform data.\n'
+
+read_fields /sys/devices/system/edac/mc/mc*/mc_name \
+	/sys/devices/system/edac/mc/mc*/dimm*/{dimm_mem_type,size,dimm_location}
+
+section kernel-config
+if [[ -r /proc/config.gz ]]; then
+	zcat /proc/config.gz | grep -Ei '^(# )?CONFIG_(DRM_(I915|XE)([=_ ]|$)|PERF_EVENTS[= ]|INTEL_RAPL[^ ]*[= ]|INTEL_PMC_CORE[= ])'
+fi
+
+section drm
+for card in /sys/class/drm/card*; do
+	[[ ${card##*/} =~ ^card[0-9]+$ && -d $card/device ]] || continue
+	printf '%s driver=%s\n' "${card##*/}" "$(basename "$(readlink -f "$card/device/driver")")"
+	if [[ $(basename "$(readlink -f "$card/device/driver")") == i915 ]] &&
+		command -v cc >/dev/null && command -v pkg-config >/dev/null && pkg-config --exists libdrm; then
+		for node in "$card"/device/drm/renderD*; do
+			"$(dirname -- "$0")/read-i915-topology" "/dev/dri/${node##*/}"
+		done
+	fi
+	read_fields "$card"/device/{vendor,device,revision,subsystem_vendor,subsystem_device} \
+		"$card"/device/power/{runtime_status,control} "$card"/device/drm/renderD*/dev \
+		"$card"/gt_*freq_mhz "$card"/gt/gt*/{id,rps_*freq_mhz,rc6_enable,rc6_residency_ms,slpc_power_profile,throttle_reason_*}
+	for connector in "$card"-*; do
+		read_fields "$connector"/{status,enabled,modes}
+	done
+done
+read_fields /sys/module/i915/parameters/{enable_guc,enable_dc,enable_psr,enable_fbc,force_probe} \
+	/sys/module/xe/parameters/force_probe /proc/sys/dev/i915/perf_stream_paranoid
+
+section firmware
+if command -v journalctl >/dev/null; then
+	journalctl -k -b --no-pager -o cat -g 'GuC|GUC|HuC|DMC|SLPC|submission' 2>/dev/null |
+		grep -Ei '^(i915|xe) [[:xdigit:]:.]+: .*\b(GuC|HuC|DMC)\b' |
+		grep -Ei 'firmware|authenticated|submission|SLPC|loaded|enabled' | tail -n 40
+fi
+
+section counters-thermal
+for event_source in /sys/bus/event_source/devices/{i915*,xe*,power}; do
+	printf 'PMU %s\n' "${event_source##*/}"
+	for event in "$event_source"/events/*; do printf '%s\n' "${event##*/}"; done
+done
+read_fields /sys/class/thermal/thermal_zone*/{type,temp} \
+	/sys/class/powercap/intel-rapl:*/{name,energy_uj,constraint_0_power_limit_uw} \
+	/sys/devices/system/cpu/cpu0/cpufreq/{scaling_driver,scaling_governor,energy_performance_preference} \
+	/sys/firmware/acpi/platform_profile
+if command -v xrandr >/dev/null; then
+	timeout 10s xrandr --current 2>/dev/null |
+		awk '/^[^ ]+ connected/{print $1,$2} /^[[:space:]]+[0-9]+x[0-9]+/{print}'
+fi
+
+section graphics
+for d in /run/opengl-driver{,-32}; do
+	if [[ -d $d ]]; then
+		printf '%s Iris=%s\n' "$d" "$(readlink -f "$d/lib/dri/iris_dri.so")"
+		for f in "$d"/share/vulkan/icd.d/intel_icd*.json; do
+			printf 'ANV ICD %s\n' "$(readlink -f "$f")"
+		done
+	fi
+done
+if command -v vulkaninfo >/dev/null; then
+	timeout 20s vulkaninfo 2>/dev/null | awk '
+		/^[[:space:]]*(VkPhysicalDevice|VK_[A-Z0-9]+_|GPU[0-9]+:)/ ||
+		/^[[:space:]]*[A-Za-z0-9]+[[:space:]]*=/ {
+			if ($0 !~ /(UUID|[Ll][Uu][Ii][Dd])/ &&
+			    $0 !~ /(deviceName|driverName|driverInfo)/) print
+			else if ($0 ~ /^[[:space:]]*(deviceName|driverName|driverInfo)[[:space:]]*=/) print
+		}'
+	status=${PIPESTATUS[0]}
+	((status == 0)) || printf 'vulkaninfo exit status %s\n' "$status"
+else
+	printf 'Tool unavailable: vulkaninfo\n'
+fi
+if command -v glxinfo >/dev/null; then
+	timeout 15s glxinfo 2>/dev/null |
+		awk '/^(direct rendering|OpenGL (vendor|renderer|.*version|.*extensions)):/ || /^    GL_/'
+	status=${PIPESTATUS[0]}
+	((status == 0)) || printf 'glxinfo exit status %s\n' "$status"
+fi
+
+section tools
+for tool in intel_gpu_top perf mangohud renderdoccmd apitrace piglit deqp-vk glslangValidator spirv-as spirv-dis strace; do
+	if command -v "$tool" >/dev/null; then printf '%s available\n' "$tool"; else printf '%s unavailable\n' "$tool"; fi
+done
+
+section steam
+# Read tool version markers only. Do not enumerate games or library paths.
+for steam in "$HOME/.steam/root"; do
+	for version in "$steam"/steamapps/common/Proton*/version; do
+		[[ -r $version ]] && { printf 'Proton: '; head -n 1 "$version"; }
+	done
+done
