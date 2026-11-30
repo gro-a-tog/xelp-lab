@@ -46,6 +46,10 @@ M5 is complete. Both ANV 26.3.1 builds reported hits for every reused applicatio
 
 The first pipeline cache hit maps an ANV shader buffer on the lab's i915 system. An isolated Mesa patch reduced its first chunk from 2 MiB to 256 KiB. First-hit medians fell from 363.8 to 58.8 µs and from 299.3 to 58.1 µs with driver order reversed. All 1,536 variants passed output checks in the growth test, and median paired fresh batch time changed by +0.2%. The patch remains experimental. Use the [experiment report](benchmarks/experiments/anv-first-shader-buffer.md) for scope and reproduction.
 
+## Offscreen ANV baseline
+
+M6 is complete. Both headless GPU timing runs measured about 0.098 ms at 720p with no shader iterations and 1.200 ms with 128 dependent iterations. The resolution sweep confirmed a separate per-pixel cost. All pixel checks and the separate Vulkan synchronization validation run passed. A three-scene VKMark pilot also ran on the same verified ANV output. See the [graphics baselines](benchmarks/experiments/anv-offscreen-baseline.md).
+
 ## Next work
 
-Start M6 with a headless, offscreen Vulkan scene. Check pixels and measure GPU time per frame on the unpatched Intel-only control. Sweep shader work at fixed resolution, then sweep resolution at fixed shader work. Use repeatable scaling to choose a patch target. U1 is deferred for wider validation. M4 remains open for a repeatable Proton game scene.
+Start M7 by varying texture reads and render-target traffic separately. Use GPU time and exact output checks before selecting a sustained rendering patch. U1 remains deferred for wider validation. M4 remains open for a repeatable Proton game scene.
