@@ -1,0 +1,67 @@
+; Each invocation computes one 64-step recurrence.
+OpCapability Shader
+OpCapability DotProduct
+OpCapability DotProductInput4x8BitPacked
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %buf %gid
+OpExecutionMode %main LocalSize 32 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %array ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %buf DescriptorSet 0
+OpDecorate %buf Binding 0
+%void = OpTypeVoid
+%bool = OpTypeBool
+%i = OpTypeInt 32 1
+%u = OpTypeInt 32 0
+%v3u = OpTypeVector %u 3
+%gid_ptr = OpTypePointer Input %v3u
+%gid = OpVariable %gid_ptr Input
+%array = OpTypeRuntimeArray %u
+%block = OpTypeStruct %array
+%block_ptr = OpTypePointer StorageBuffer %block
+%u_ptr = OpTypePointer StorageBuffer %u
+%buf = OpVariable %block_ptr StorageBuffer
+%fn = OpTypeFunction %void
+%c0 = OpConstant %u 0
+%c1 = OpConstant %u 1
+%c3 = OpConstant %u 3
+%c8 = OpConstant %u 8
+%c9 = OpConstant %u 9
+%c16 = OpConstant %u 16
+%c24 = OpConstant %u 24
+%limit = OpConstant %u 64
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%ids = OpLoad %v3u %gid
+%x = OpCompositeExtract %u %ids 0
+%base = OpIMul %u %x %c9
+%a_ptr = OpAccessChain %u_ptr %buf %c0 %base
+%b_idx = OpIAdd %u %base %c1
+%b_ptr = OpAccessChain %u_ptr %buf %c0 %b_idx
+%out_idx = OpIAdd %u %base %c3
+%out_ptr = OpAccessChain %u_ptr %buf %c0 %out_idx
+%a = OpLoad %u %a_ptr
+%b = OpLoad %u %b_ptr
+%ai = OpBitcast %i %a
+%bi = OpBitcast %i %b
+OpBranch %header
+%header = OpLabel
+%iteration = OpPhi %u %c0 %entry %next_iteration %continue
+%value = OpPhi %i %ai %entry %next_value %continue
+%more = OpULessThan %bool %iteration %limit
+OpLoopMerge %done %continue None
+OpBranchConditional %more %step %done
+%step = OpLabel
+DOT_STEP
+%next_value = OpIAdd %i %value %delta
+OpBranch %continue
+%continue = OpLabel
+%next_iteration = OpIAdd %u %iteration %c1
+OpBranch %header
+%done = OpLabel
+%result = OpBitcast %u %value
+OpStore %out_ptr %result
+OpReturn
+OpFunctionEnd

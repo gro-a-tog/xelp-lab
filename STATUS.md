@@ -20,6 +20,10 @@ Steam pressure-vessel, 32-bit application loads, EGL, wider execution correctnes
 - Both local ANV builds passed 48 output comparisons against a scalar CPU reference. The test covers signed, unsigned, and mixed inputs with and without saturating accumulation. The GPU ran one dispatch of eight single-invocation workgroups per driver.
 - This closes the initial execution check for the selected cases. It does not replace CTS or establish throughput. See [correctness results](benchmarks/experiments/packed-dot-correctness.md).
 
+## Packed-dot timing baseline
+
+M1 is complete. The signed packed recurrence took about 85–86 µs at the median. The equivalent scalar recurrence took about 268 µs. All output checks passed. The packed shader ran faster in all 24 paired blocks. Assembly confirmed distinct arithmetic paths. This result supports native lowering for this workload. It does not establish peak instruction throughput. See the [timing report](benchmarks/experiments/packed-dot-timing.md).
+
 ## Next work
 
-Start M1 in the [roadmap](ROADMAP.md). Use the execution check as the correctness reference for a bounded GPU timestamp baseline. M2 verifies native 32-bit and Steam runtime driver selection independently. M3 prepares an unpatched Intel-only Mesa control for later patch comparisons.
+M2 verifies native 32-bit and Steam runtime driver selection. M3 prepares an unpatched Intel-only Mesa control. The remaining work and completion criteria are in the [roadmap](ROADMAP.md).

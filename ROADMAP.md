@@ -4,13 +4,13 @@ The lab targets Alder Lake-P GT2 (`8086:46a6`, rev `0c`). Use the installed i915
 
 ## Work queue
 
-Start with M1. Run M2 independently when it does not interfere with timing. Update [STATUS.md](STATUS.md) after each work session. If a step is blocked, record the blocker and start the next independent step.
+Start with the first ready item. Run driver provenance checks independently when they do not interfere with timing. Update [STATUS.md](STATUS.md) after each work session. If a step is blocked, record the blocker and start the next independent step.
 
 | ID | Status | Work | Completion evidence |
 | --- | --- | --- | --- |
 | F1 | Done | Inventory hardware, pin dependencies and sources, and verify native 64-bit ANV and GLX. | [Hardware profile](hardware/capabilities.md), [reference index](research/references/index.md), and [Nix workflow](nix/README.md). |
 | F2 | Done | Verify packed signed dot lowering and sample execution correctness. | Both Mesa builds emitted SIMD8 `dp4a` in the compile-only case. Both passed 48 output comparisons in the separate [execution check](benchmarks/experiments/packed-dot-correctness.md). |
-| M1 | Ready | Establish a GPU timestamp baseline for packed dot and scalar arithmetic. Extend the [packed-dot workload](benchmarks/workloads/packed-dot/) with a separate timed case. | CPU-checked outputs, compiled assembly for both variants, raw timestamp samples, and a report of repeatability or why the variants could not be isolated. |
+| M1 | Done | Establish a GPU timestamp baseline for packed dot and scalar arithmetic. Extend the [packed-dot workload](benchmarks/workloads/packed-dot/) with a separate timed case. | [Timing baseline](benchmarks/experiments/packed-dot-timing.md). CPU-checked outputs, separate assembly paths, and 24 paired blocks across two runs. |
 | M2 | Ready | Verify driver selection for a native 32-bit Vulkan probe. Then repeat inside one installed Steam runtime. Reuse [the native verifier](scripts/verify-mesa) where it applies. | Process width, GPU PCI ID, driver version, loaded library path and expected-prefix match for each tested runtime. Record container and arch gaps separately. |
 | M3 | Ready | Build the unpatched Intel-only 64-bit Mesa output with bounded concurrency. Verify ANV and Iris through the native launchers. | Exact output and derivation paths, loaded-library evidence, packed-dot correctness and GLX smoke result. Use this output as the patch control. |
 | M4 | After M2 | Select one repeatable native Vulkan scene and one available Proton scene. Record cold and warm frame times, render settings, and usable telemetry. Add a native OpenGL scene for Iris. | Reproduction steps, frame-time distributions, rendering smoke results, and repeated baseline variance for each scene. |
