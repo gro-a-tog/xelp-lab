@@ -42,6 +42,10 @@ A separate Sniper cube run verified the [game capture wrapper](benchmarks/worklo
 
 M5 is complete. Both ANV 26.3.1 builds reported hits for every reused application-cache pipeline and no hits for the fresh batches. The median paired reduction in creation time was about 56–57× across the 48-call ascending batches. The first call remained the slowest with the variants reversed. The sample dispatches passed the CPU checks. See the [headless cache baseline](benchmarks/experiments/pipeline-cache.md).
 
+## ANV first shader allocation
+
+The first pipeline cache hit maps an ANV shader buffer on the lab's i915 system. An isolated Mesa patch reduced its first chunk from 2 MiB to 256 KiB. First-hit medians fell from 363.8 to 58.8 µs and from 299.3 to 58.1 µs with driver order reversed. All 1,536 variants passed output checks in the growth test, and median paired fresh batch time changed by +0.2%. The patch remains experimental. Use the [experiment report](benchmarks/experiments/anv-first-shader-buffer.md) for scope and reproduction.
+
 ## Next work
 
-For game-free work, measure cache import and the first reused creation separately, then add a headless graphics pipeline case with pixel checks. M4 remains open for a repeatable Proton game scene.
+For sustained GPU performance work without a game, add an offscreen graphics workload with pixel checks and GPU timestamps. Exercise shader-heavy and bandwidth-heavy variants separately before choosing a driver change. M4 remains open for a repeatable Proton game scene.

@@ -1,0 +1,17 @@
+--- a/src/intel/vulkan/anv_device.c
++++ b/src/intel/vulkan/anv_device.c
+@@ -779,9 +779,13 @@
+ {
+    VkResult result;
+ 
++   const uint32_t shader_start_pot =
++      device->info->platform == INTEL_PLATFORM_ADL &&
++      device->info->kmd_type == INTEL_KMD_TYPE_I915 ?
++      18 /* 256 KiB */ : 21 /* 2 MiB */;
+    result = anv_shader_heap_init(&device->shader_heap, device,
+                                  device->physical->va.shader_heap,
+-                                 21 /* 2MiB */, 26 /* 64MiB */);
++                                 shader_start_pot, 26 /* 64MiB */);
+    if (result != VK_SUCCESS)
+       goto fail;
+ 

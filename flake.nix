@@ -15,6 +15,10 @@
         mesa-baseline32 = pkgs.pkgsi686Linux.mesa;
         mesa-experimental = pkgs.xelpMesa.experimental;
         mesa-experimental32 = pkgs.pkgsi686Linux.xelpMesa.experimental;
+        mesa-adl-heap-experiment = (import ./nix/packages/mesa.nix {
+          inherit (pkgs) mesa;
+          experimentPatches = [ ./patches/experimental/anv-adl-smaller-first-shader-bo.patch ];
+        }).experimental;
         mesa-debug = pkgs.xelpMesa.debug;
         kernel-experimental = pkgs.linuxPackages.kernel;
         inherit (pkgs) vulkan-tools mesa-demos intel-gpu-tools;

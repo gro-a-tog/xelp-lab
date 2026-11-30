@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <vulkan/vulkan.h>
 
@@ -346,7 +347,17 @@ static void benchmark_cache(VkPhysicalDevice physical, VkDevice device, uint32_t
 			    VkDescriptorSetLayout set, VkComputePipelineCreateInfo pipeline_info,
 			    const char *cache_path, int reuse, int reverse)
 {
-	enum { pipeline_count = 48 };
+	unsigned pipeline_count = 48;
+	const char *count_text = getenv("XELP_PIPELINE_COUNT");
+	if (count_text) {
+		char *end;
+		unsigned long count = strtoul(count_text, &end, 10);
+		if (end == count_text || *end || count < 2 || count > 2048) {
+			fprintf(stderr, "XELP_PIPELINE_COUNT must be in 2..2048\n");
+			exit(EXIT_FAILURE);
+		}
+		pipeline_count = (unsigned)count;
+	}
 	size_t initial_size = 0;
 	void *initial_data = reuse ? read_binary(cache_path, &initial_size) : NULL;
 	VkPipelineCacheCreateInfo cache_info = {
@@ -374,6 +385,9 @@ static void benchmark_cache(VkPhysicalDevice physical, VkDevice device, uint32_t
 	VkPipeline pipelines[pipeline_count];
 	VkPipelineCreationFeedback feedback_by_pipeline[pipeline_count];
 	uint64_t elapsed_ns[pipeline_count];
+	const int trace = getenv("XELP_CACHE_TRACE") != NULL;
+	if (trace)
+		fprintf(stderr, "BEGIN batch\n");
 
 	for (uint32_t index = 0; index < pipeline_count; index++) {
 		offset = reverse ? pipeline_count - 1 - index : index;
@@ -385,6 +399,8 @@ static void benchmark_cache(VkPhysicalDevice physical, VkDevice device, uint32_t
 		CHECK(result);
 		feedback_by_pipeline[index] = feedback;
 	}
+	if (trace)
+		fprintf(stderr, "END batch\n");
 
 	for (uint32_t index = 0; index < pipeline_count; index++) {
 		feedback = feedback_by_pipeline[index];
@@ -395,10 +411,12 @@ static void benchmark_cache(VkPhysicalDevice physical, VkDevice device, uint32_t
 	}
 
 	/* These dispatches do not contribute to pipeline creation timings. */
-	execute_cases(physical, device, family, set, pipeline_info.layout, pipelines[0],
-		      "--execute", 0, 0, reverse ? pipeline_count - 1 : 0);
-	execute_cases(physical, device, family, set, pipeline_info.layout, pipelines[pipeline_count - 1],
-		      "--execute", 0, 0, reverse ? 0 : pipeline_count - 1);
+	const uint32_t check_step = getenv("XELP_CACHE_VALIDATE_ALL") ? 1 : pipeline_count - 1;
+	for (uint32_t index = 0; index < pipeline_count; index += check_step) {
+		uint32_t variant = reverse ? pipeline_count - 1 - index : index;
+		execute_cases(physical, device, family, set, pipeline_info.layout, pipelines[index],
+			      "--execute", 0, 0, variant);
+	}
 
 	size_t cache_size = 0;
 	CHECK(vkGetPipelineCacheData(device, cache, &cache_size, NULL));
@@ -424,17 +442,123 @@ static void benchmark_cache(VkPhysicalDevice physical, VkDevice device, uint32_t
 	vkDestroyPipelineCache(device, cache, NULL);
 }
 
+static VkPipelineCache import_probe_cache(VkDevice device, size_t bytes, const void *data,
+					  const char *phase, int trace)
+{
+	VkPipelineCacheCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+		.initialDataSize = bytes,
+		.pInitialData = data,
+	};
+	if (trace)
+		fprintf(stderr, "BEGIN %s\n", phase);
+	uint64_t start = monotonic_ns();
+	VkPipelineCache cache;
+	VkResult result = vkCreatePipelineCache(device, &info, NULL, &cache);
+	uint64_t elapsed = monotonic_ns() - start;
+	if (trace)
+		fprintf(stderr, "END %s\n", phase);
+	CHECK(result);
+	printf("probe,%s,%llu,\n", phase, (unsigned long long)elapsed);
+	return cache;
+}
+
+static long minor_faults(void)
+{
+	struct rusage usage;
+	if (getrusage(RUSAGE_SELF, &usage)) {
+		perror("getrusage");
+		exit(EXIT_FAILURE);
+	}
+	return usage.ru_minflt;
+}
+
+static VkPipeline probe_creation(VkDevice device, VkPipelineCache cache,
+				 const VkComputePipelineCreateInfo *info,
+				 VkPipelineCreationFeedback *feedback, const char *phase, int trace)
+{
+	*feedback = (VkPipelineCreationFeedback){0};
+	if (trace)
+		fprintf(stderr, "BEGIN %s\n", phase);
+	long faults_before = trace ? minor_faults() : 0;
+	uint64_t start = monotonic_ns();
+	VkPipeline pipeline;
+	VkResult result = vkCreateComputePipelines(device, cache, 1, info, NULL, &pipeline);
+	uint64_t elapsed = monotonic_ns() - start;
+	if (trace)
+		fprintf(stderr, "END %s minor_faults=%ld\n", phase, minor_faults() - faults_before);
+	CHECK(result);
+	const VkPipelineCreationFeedbackFlags required =
+		VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT |
+		VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
+	if ((feedback->flags & required) != required) {
+		fprintf(stderr, "Expected valid application cache hit for %s\n", phase);
+		exit(EXIT_FAILURE);
+	}
+	printf("probe,%s,%llu,1\n", phase, (unsigned long long)elapsed);
+	return pipeline;
+}
+
+static void probe_import(VkPhysicalDevice physical, VkDevice device, uint32_t family,
+			 VkDescriptorSetLayout set, VkComputePipelineCreateInfo info,
+			 const char *cache_path)
+{
+	size_t bytes = 0;
+	const int trace = getenv("XELP_CACHE_TRACE") != NULL;
+	uint64_t start = monotonic_ns();
+	void *data = read_binary(cache_path, &bytes);
+	printf("probe,read,%llu,\n", (unsigned long long)(monotonic_ns() - start));
+	VkPipelineCache first = import_probe_cache(device, bytes, data, "import1", trace);
+	VkSpecializationMapEntry entry = { .constantID = 0, .size = sizeof(uint32_t) };
+	uint32_t variant = 0;
+	VkSpecializationInfo specialization = {
+		.mapEntryCount = 1, .pMapEntries = &entry,
+		.dataSize = sizeof(variant), .pData = &variant,
+	};
+	VkPipelineCreationFeedback feedback;
+	VkPipelineCreationFeedbackCreateInfo feedback_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO,
+		.pPipelineCreationFeedback = &feedback,
+	};
+	info.pNext = &feedback_info;
+	info.stage.pSpecializationInfo = &specialization;
+
+	VkPipeline initial = probe_creation(device, first, &info, &feedback, "first1", trace);
+	VkPipeline repeated = probe_creation(device, first, &info, &feedback, "same1", trace);
+	variant = 1;
+	VkPipeline distinct = probe_creation(device, first, &info, &feedback, "distinct1", trace);
+	VkPipelineCache second = import_probe_cache(device, bytes, data, "import2", trace);
+	free(data);
+	variant = 0;
+	VkPipeline reimported = probe_creation(device, second, &info, &feedback, "first2", trace);
+	VkPipeline repeated2 = probe_creation(device, second, &info, &feedback, "same2", trace);
+	variant = 1;
+	VkPipeline distinct2 = probe_creation(device, second, &info, &feedback, "distinct2", trace);
+
+	execute_cases(physical, device, family, set, info.layout, initial, "--execute", 0, 0, 0);
+	execute_cases(physical, device, family, set, info.layout, distinct2, "--execute", 0, 0, 1);
+	vkDestroyPipeline(device, distinct2, NULL);
+	vkDestroyPipeline(device, repeated2, NULL);
+	vkDestroyPipeline(device, reimported, NULL);
+	vkDestroyPipeline(device, distinct, NULL);
+	vkDestroyPipeline(device, repeated, NULL);
+	vkDestroyPipeline(device, initial, NULL);
+	vkDestroyPipelineCache(device, second, NULL);
+	vkDestroyPipelineCache(device, first, NULL);
+}
+
 int main(int argc, char **argv)
 {
 	const int timed = argc == 3 &&
 		(!strcmp(argv[2], "--dot") || !strcmp(argv[2], "--control"));
 	const int reverse = argc == 5 && !strcmp(argv[4], "--reverse");
 	const int cache_arguments = argc == 4 || reverse;
+	const int import_probe = argc == 4 && !strcmp(argv[2], "--cache-probe");
 	const int reuse_cache = cache_arguments && !strcmp(argv[2], "--cache-reuse");
 	const int cache_benchmark = reuse_cache || (cache_arguments && !strcmp(argv[2], "--cache-fresh"));
-	const int execute = cache_benchmark || timed || (argc == 3 && !strcmp(argv[2], "--execute"));
+	const int execute = cache_benchmark || import_probe || timed || (argc == 3 && !strcmp(argv[2], "--execute"));
 	if (argc != 2 && !execute) {
-		fprintf(stderr, "Usage: %s shader.spv [--execute|--dot|--control|--cache-fresh FILE|--cache-reuse FILE] [--reverse]\n", argv[0]);
+		fprintf(stderr, "Usage: %s shader.spv [--execute|--dot|--control|--cache-fresh FILE|--cache-reuse FILE|--cache-probe FILE] [--reverse]\n", argv[0]);
 		return EXIT_FAILURE;
 	}
 	VkApplicationInfo app = {
@@ -556,7 +680,9 @@ int main(int argc, char **argv)
 		},
 		.layout = layout,
 	};
-	if (cache_benchmark) {
+	if (import_probe) {
+		probe_import(physical_device, device, family, set, pipeline_info, argv[3]);
+	} else if (cache_benchmark) {
 		benchmark_cache(physical_device, device, family, set, pipeline_info, argv[3], reuse_cache, reverse);
 	} else {
 		VkPipeline pipeline;
