@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <vulkan/vulkan.h>
 
 static void check(VkResult result, const char *call)
@@ -72,6 +73,70 @@ static VkDeviceMemory allocate_memory(VkPhysicalDevice physical, VkDevice device
 	return VK_NULL_HANDLE;
 }
 
+struct image_resource {
+	VkImage image;
+	VkDeviceMemory memory;
+	VkImageView view;
+};
+
+static struct image_resource create_image(VkPhysicalDevice physical, VkDevice device,
+					   VkFormat format, uint32_t width, uint32_t height,
+					   VkImageUsageFlags usage)
+{
+	struct image_resource resource;
+	VkImageCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+		.format = format, .extent = {width, height, 1}, .mipLevels = 1, .arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
+	};
+	CHECK(vkCreateImage(device, &info, NULL, &resource.image));
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(device, resource.image, &req);
+	resource.memory = allocate_memory(physical, device, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	CHECK(vkBindImageMemory(device, resource.image, resource.memory, 0));
+	VkImageViewCreateInfo view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = resource.image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
+		.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+	};
+	CHECK(vkCreateImageView(device, &view_info, NULL, &resource.view));
+	return resource;
+}
+
+static void destroy_image(VkDevice device, struct image_resource resource)
+{
+	vkDestroyImageView(device, resource.view, NULL);
+	vkDestroyImage(device, resource.image, NULL);
+	vkFreeMemory(device, resource.memory, NULL);
+}
+
+struct host_buffer {
+	VkBuffer buffer;
+	VkDeviceMemory memory;
+};
+
+static struct host_buffer create_host_buffer(VkPhysicalDevice physical, VkDevice device,
+					     VkDeviceSize size, VkBufferUsageFlags usage)
+{
+	struct host_buffer resource;
+	VkBufferCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage,
+	};
+	CHECK(vkCreateBuffer(device, &info, NULL, &resource.buffer));
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(device, resource.buffer, &req);
+	resource.memory = allocate_memory(physical, device, req,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	CHECK(vkBindBufferMemory(device, resource.buffer, resource.memory, 0));
+	return resource;
+}
+
+static void destroy_buffer(VkDevice device, struct host_buffer resource)
+{
+	vkDestroyBuffer(device, resource.buffer, NULL);
+	vkFreeMemory(device, resource.memory, NULL);
+}
+
 static void image_barrier(VkCommandBuffer command, VkImage image,
 			  VkImageLayout old_layout, VkImageLayout new_layout,
 			  VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
@@ -94,22 +159,43 @@ static void image_barrier(VkCommandBuffer command, VkImage image,
 	vkCmdPipelineBarrier2(command, &dep);
 }
 
-static void verify_pixels(const uint32_t *pixels, uint32_t width, uint32_t height,
-			  uint32_t iterations)
+static uint32_t pixel_seed(uint32_t x, uint32_t y)
 {
+	return x * UINT32_C(747796405) + y * UINT32_C(2891336453) + 1;
+}
+
+static uint32_t source_texel(uint32_t x, uint32_t y)
+{
+	return pixel_seed(x, y) ^ UINT32_C(0xcc339966);
+}
+
+static void verify_pixels(const uint32_t *pixels, uint32_t width, uint32_t height,
+			  uint32_t iterations, uint32_t words, uint32_t texture_side)
+{
+	static const uint32_t channel_masks[] = {0, 0xa5a5a5a5, 0x5a5a5a5a, 0xffffffff};
 	for (uint32_t y = 0; y < height; y++) {
 		for (uint32_t x = 0; x < width; x++) {
-			uint32_t expected = x * UINT32_C(747796405) + y * UINT32_C(2891336453) + 1;
+			uint32_t expected = pixel_seed(x, y);
 			for (uint32_t i = 0; i < iterations; i++) {
-				expected ^= expected << 13;
-				expected ^= expected >> 17;
-				expected ^= expected << 5;
+				if (texture_side) {
+					uint32_t tx = (x + i * 257) % texture_side;
+					uint32_t ty = (y + i * 313) % texture_side;
+					expected = (expected ^ source_texel(tx, ty)) *
+						   UINT32_C(1664525) + UINT32_C(1013904223);
+				} else {
+					expected ^= expected << 13;
+					expected ^= expected >> 17;
+					expected ^= expected << 5;
+				}
 			}
-			uint32_t actual = pixels[(size_t)y * width + x];
-			if (actual != expected) {
-				fprintf(stderr, "Pixel %u,%u is %08" PRIx32 ", expected %08" PRIx32 "\n",
-					x, y, actual, expected);
-				exit(EXIT_FAILURE);
+			for (uint32_t channel = 0; channel < words; channel++) {
+				uint32_t actual = pixels[((size_t)y * width + x) * words + channel];
+				uint32_t channel_expected = expected ^ channel_masks[channel];
+				if (actual != channel_expected) {
+					fprintf(stderr, "Pixel %u,%u channel %u is %08" PRIx32
+						", expected %08" PRIx32 "\n", x, y, channel, actual, channel_expected);
+					exit(EXIT_FAILURE);
+				}
 			}
 		}
 	}
@@ -118,10 +204,18 @@ static void verify_pixels(const uint32_t *pixels, uint32_t width, uint32_t heigh
 int main(int argc, char **argv)
 {
 	enum { warmup_frames = 96, sample_frames = 20 };
-	if (argc != 6)
-		fail("Usage: scene VERT.spv FRAG.spv WIDTH HEIGHT ITERATIONS");
+	const bool discard = (argc == 9 || argc == 10) && !strcmp(argv[8], "--discard");
+	const bool fixed_target = argc == 10 && discard && !strcmp(argv[9], "--fixed-target");
+	if (argc != 6 && argc != 8 && !(argc == 9 && discard) && !fixed_target)
+		fail("Usage: scene VERT.spv FRAG.spv WIDTH HEIGHT WORK [TARGET_WORDS TEXTURE_SIDE [--discard [--fixed-target]]]");
 	uint32_t width = number(argv[3], 1920), height = number(argv[4], 1080);
-	uint32_t iterations = number(argv[5], 128);
+	const bool traffic = argc >= 8;
+	uint32_t iterations = number(argv[5], traffic ? 8 : 128);
+	uint32_t words = traffic ? number(argv[6], 4) : 1;
+	uint32_t texture_side = traffic ? number(argv[7], 2048) : 0;
+	if ((words != 1 && words != 2 && words != 4) ||
+	    (traffic && texture_side != 256 && texture_side != 2048))
+		fail("Invalid target word count or texture dimensions");
 	if (!width || !height)
 		fail("Image dimensions must be positive");
 
@@ -186,42 +280,86 @@ int main(int argc, char **argv)
 	VkQueue queue;
 	vkGetDeviceQueue(device, family, 0, &queue);
 
-	const VkFormat format = VK_FORMAT_R32_UINT;
-	VkImageCreateInfo image_info = {
-		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-		.format = format, .extent = {width, height, 1}, .mipLevels = 1, .arrayLayers = 1,
-		.samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+	const VkFormat formats[] = {
+		[1] = VK_FORMAT_R32_UINT,
+		[2] = VK_FORMAT_R32G32_UINT,
+		[4] = VK_FORMAT_R32G32B32A32_UINT,
 	};
-	VkImage image;
-	CHECK(vkCreateImage(device, &image_info, NULL, &image));
-	VkMemoryRequirements req;
-	vkGetImageMemoryRequirements(device, image, &req);
-	VkDeviceMemory image_memory = allocate_memory(physical, device, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-	CHECK(vkBindImageMemory(device, image, image_memory, 0));
-	VkImageViewCreateInfo view_info = {
-		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
-		.viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
-		.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+	const VkFormat format = formats[words];
+	const VkColorComponentFlags color_masks[] = {
+		[1] = VK_COLOR_COMPONENT_R_BIT,
+		[2] = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT,
+		[4] = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+		      VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
 	};
-	VkImageView view;
-	CHECK(vkCreateImageView(device, &view_info, NULL, &view));
+	struct image_resource target = create_image(physical, device, format,
+		fixed_target ? 1920 : width, fixed_target ? 1080 : height,
+		VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+	VkDeviceSize readback_size = (VkDeviceSize)width * height * words * sizeof(uint32_t);
+	struct host_buffer readback = create_host_buffer(physical, device, readback_size,
+							 VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+	struct image_resource texture = {0};
+	struct host_buffer upload = {0};
+	VkDescriptorSetLayout descriptor_layout = VK_NULL_HANDLE;
+	VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
+	VkDescriptorSet descriptors = VK_NULL_HANDLE;
+	VkSampler sampler = VK_NULL_HANDLE;
+	if (traffic) {
+		texture = create_image(physical, device, VK_FORMAT_R32_UINT, texture_side, texture_side,
+				       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+		VkDeviceSize upload_size = (VkDeviceSize)texture_side * texture_side * sizeof(uint32_t);
+		upload = create_host_buffer(physical, device, upload_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+		void *data;
+		CHECK(vkMapMemory(device, upload.memory, 0, upload_size, 0, &data));
+		uint32_t *texels = data;
+		for (uint32_t y = 0; y < texture_side; y++)
+			for (uint32_t x = 0; x < texture_side; x++)
+				texels[(size_t)y * texture_side + x] = source_texel(x, y);
+		vkUnmapMemory(device, upload.memory);
 
-	VkBufferCreateInfo buffer_info = {
-		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-		.size = (VkDeviceSize)width * height * sizeof(uint32_t),
-		.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-	};
-	VkBuffer buffer;
-	CHECK(vkCreateBuffer(device, &buffer_info, NULL, &buffer));
-	vkGetBufferMemoryRequirements(device, buffer, &req);
-	VkDeviceMemory buffer_memory = allocate_memory(physical, device, req,
-		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-	CHECK(vkBindBufferMemory(device, buffer, buffer_memory, 0));
+		VkSamplerCreateInfo sampler_info = {
+			.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+			.magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
+		};
+		CHECK(vkCreateSampler(device, &sampler_info, NULL, &sampler));
+		VkDescriptorSetLayoutBinding binding = {
+			.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			.descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+		};
+		VkDescriptorSetLayoutCreateInfo descriptor_layout_info = {
+			.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+			.bindingCount = 1, .pBindings = &binding,
+		};
+		CHECK(vkCreateDescriptorSetLayout(device, &descriptor_layout_info, NULL, &descriptor_layout));
+		VkDescriptorPoolSize descriptor_size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+		VkDescriptorPoolCreateInfo descriptor_pool_info = {
+			.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+			.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &descriptor_size,
+		};
+		CHECK(vkCreateDescriptorPool(device, &descriptor_pool_info, NULL, &descriptor_pool));
+		VkDescriptorSetAllocateInfo descriptor_alloc = {
+			.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+			.descriptorPool = descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &descriptor_layout,
+		};
+		CHECK(vkAllocateDescriptorSets(device, &descriptor_alloc, &descriptors));
+		VkDescriptorImageInfo descriptor_image = {
+			.sampler = sampler, .imageView = texture.view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		};
+		VkWriteDescriptorSet write = {
+			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descriptors,
+			.descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			.pImageInfo = &descriptor_image,
+		};
+		vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+	}
 
-	VkPushConstantRange push = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(iterations)};
+	uint32_t push_data[] = {iterations, traffic ? texture_side - 1 : 0};
+	VkPushConstantRange push = {
+		VK_SHADER_STAGE_FRAGMENT_BIT, 0, traffic ? sizeof(push_data) : sizeof(iterations),
+	};
 	VkPipelineLayoutCreateInfo layout_info = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.setLayoutCount = traffic ? 1 : 0, .pSetLayouts = traffic ? &descriptor_layout : NULL,
 		.pushConstantRangeCount = 1, .pPushConstantRanges = &push,
 	};
 	VkPipelineLayout layout;
@@ -253,7 +391,7 @@ int main(int argc, char **argv)
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
 		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
 	};
-	VkPipelineColorBlendAttachmentState color = {.colorWriteMask = VK_COLOR_COMPONENT_R_BIT};
+	VkPipelineColorBlendAttachmentState color = {.colorWriteMask = color_masks[words]};
 	VkPipelineColorBlendStateCreateInfo blend = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
 		.attachmentCount = 1, .pAttachments = &color,
@@ -299,12 +437,29 @@ int main(int argc, char **argv)
 	};
 	CHECK(vkBeginCommandBuffer(command, &begin));
 	vkCmdResetQueryPool(command, query, 0, 2 * sample_frames);
+	if (traffic) {
+		image_barrier(command, texture.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			      VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+			      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+		VkBufferImageCopy copy = {
+			.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+			.imageExtent = {texture_side, texture_side, 1},
+		};
+		vkCmdCopyBufferToImage(command, upload.buffer, texture.image,
+				       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+		image_barrier(command, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+			      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+		vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+					0, 1, &descriptors, 0, NULL);
+	}
 	for (uint32_t frame = 0; frame < warmup_frames + sample_frames; frame++) {
 		const bool timed = frame >= warmup_frames;
 		const uint32_t first_query = timed ? 2 * (frame - warmup_frames) : 0;
 		if (timed)
 			vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, query, first_query);
-		image_barrier(command, image,
+		image_barrier(command, target.image,
 			      frame ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
 			      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 			      frame ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_NONE,
@@ -313,8 +468,9 @@ int main(int argc, char **argv)
 			      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 		VkRenderingAttachmentInfo attachment = {
 			.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-			.imageView = view, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-			.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+			.imageView = target.view, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			.loadOp = discard ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR,
+			.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
 			.clearValue.color.uint32 = {UINT32_MAX, 0, 0, 0},
 		};
 		VkRenderingInfo rendering = {
@@ -325,7 +481,7 @@ int main(int argc, char **argv)
 		vkCmdBeginRendering(command, &rendering);
 		vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 		vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-				   sizeof(iterations), &iterations);
+				   push.size, push_data);
 		vkCmdDraw(command, 3, 1, 0, 0);
 		vkCmdEndRendering(command);
 		if (timed)
@@ -333,7 +489,7 @@ int main(int argc, char **argv)
 	}
 
 	/* Read back the last frame after the timed render interval. */
-	image_barrier(command, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+	image_barrier(command, target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 		      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 		      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 		      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -341,7 +497,8 @@ int main(int argc, char **argv)
 		.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
 		.imageExtent = {width, height, 1},
 	};
-	vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+	vkCmdCopyImageToBuffer(command, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			       readback.buffer, 1, &copy);
 	VkMemoryBarrier2 host_barrier = {
 		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
 		.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -363,14 +520,18 @@ int main(int argc, char **argv)
 				    sizeof(timestamps[0]), VK_QUERY_RESULT_64_BIT));
 	uint64_t mask = UINT64_MAX >> (64 - bits);
 	void *mapped;
-	CHECK(vkMapMemory(device, buffer_memory, 0, buffer_info.size, 0, &mapped));
-	verify_pixels(mapped, width, height, iterations);
-	vkUnmapMemory(device, buffer_memory);
+	CHECK(vkMapMemory(device, readback.memory, 0, readback_size, 0, &mapped));
+	verify_pixels(mapped, width, height, iterations, words, texture_side);
+	vkUnmapMemory(device, readback.memory);
 	for (uint32_t index = 0; index < sample_frames; index++) {
 		uint64_t ticks = (timestamps[2 * index + 1] - timestamps[2 * index]) & mask;
 		if (!ticks)
 			fail("GPU timestamps did not advance");
-		printf("sample,%u,%u,%u,%u,%.3f\n", width, height, iterations, index + 1, ticks * period);
+		if (traffic)
+			printf("traffic,%u,%u,%u,%u,%u,%u,%.3f\n", width, height, iterations,
+			       words * (uint32_t)sizeof(uint32_t), texture_side, index + 1, ticks * period);
+		else
+			printf("sample,%u,%u,%u,%u,%.3f\n", width, height, iterations, index + 1, ticks * period);
 	}
 	printf("PASS: %" PRIu64 " pixels match the CPU reference\n", (uint64_t)width * height);
 
@@ -381,11 +542,15 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < sizeof(stages) / sizeof(stages[0]); i++)
 		vkDestroyShaderModule(device, stages[i].module, NULL);
 	vkDestroyPipelineLayout(device, layout, NULL);
-	vkDestroyBuffer(device, buffer, NULL);
-	vkFreeMemory(device, buffer_memory, NULL);
-	vkDestroyImageView(device, view, NULL);
-	vkDestroyImage(device, image, NULL);
-	vkFreeMemory(device, image_memory, NULL);
+	destroy_buffer(device, readback);
+	destroy_image(device, target);
+	if (traffic) {
+		vkDestroyDescriptorPool(device, descriptor_pool, NULL);
+		vkDestroyDescriptorSetLayout(device, descriptor_layout, NULL);
+		vkDestroySampler(device, sampler, NULL);
+		destroy_buffer(device, upload);
+		destroy_image(device, texture);
+	}
 	vkDestroyDevice(device, NULL);
 	vkDestroyInstance(instance, NULL);
 	return EXIT_SUCCESS;
