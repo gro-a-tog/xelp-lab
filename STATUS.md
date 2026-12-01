@@ -37,6 +37,8 @@ M3 is complete. The 64-bit lab package built from the pinned Mesa 26.3.1 source 
 M4 is in progress. The native Vulkan cube and GLX gears baselines each ran three times per Mesa output with 800×600 requested windows. The actual processes loaded the intended libraries. Both scenes held about 60 FPS, and their per-run p99 ranges overlapped. See the [native baseline](benchmarks/baselines/native-scenes.md).
 
 A separate Sniper cube run verified the [game capture wrapper](benchmarks/workloads/proton-scene/) with 180 frame intervals and the system ANV adapter. PAYDAY 3 is a candidate, but no unattended game replay was confirmed. The game scene and fresh versus reused game-run cache comparison are still open.
+A dedicated [PAYDAY 3 DX11 capture](benchmarks/workloads/proton-scene/README.md#payday-3-dx11-co-op-capture) now logs per-frame timing, selected host metrics and DXVK provenance with normal caches. The Sniper smoke test and three DX11 captures passed. The third capture also verified process and DRM render-engine telemetry. See the [mixed-session baseline](benchmarks/baselines/payday3-dx11.md). The captures used different startup settings and unmarked phases. A controlled game-scene comparison remains open.
+The capture now samples the active game every 250 ms, records the busiest threads and I/O counters, and writes an aligned slow-frame timeline. Validation uses a Sniper cube and a host process fixture. The next game capture will verify the new sampler under Proton.
 
 ## Headless pipeline cache
 
@@ -58,6 +60,18 @@ M7 is complete. At 720p, eight texture fetches took 0.300 ms with a 2048-square 
 
 M8 is in progress. Narrowing attachment synchronization and grouping four draws reduced emitted stall and render-target flush commands. The 1080p medians still ranged from 2.46 to 2.71 ms per draw with overlapping block ranges. All pixel and synchronization checks passed. The unprivileged memory-controller counter open returned EACCES. See the [battery results](benchmarks/experiments/anv-render-sync-battery.md).
 
+The [AC memory-counter capture](benchmarks/experiments/anv-imc-ac.md) found similar aggregate write rates at 720p and 1080p. Estimated added writes per draw rose from 2.9–4.8 MiB to 27.9–31.8 MiB. All pixel checks passed. The mechanism and peak bandwidth remain unknown.
+
+The [AC target reuse sweep](benchmarks/experiments/anv-target-reuse.md) measured 0.173 ms at 720p with one target and 1.022 ms when rotating among three targets. The ranges overlapped at 1080p. All pixel checks and the separate Vulkan synchronization validation passed.
+
+The [fixed-allocation test](benchmarks/experiments/anv-target-reuse-controlled.md) held three images allocated. At 720p, one active image took 0.217 ms per draw and two active images took 0.922 ms. The result rules out allocation count alone. All 147 trials and the separate synchronization validation passed.
+
+The [region and ordering tests](benchmarks/experiments/anv-target-regions.md) reproduced the 720p penalty within one image, with CCS disabled, and with a fixed render area. Grouping four independent draws per region reduced the median block mean from 1.165 to 0.425 ms. All 735 measured trials passed their pixel checks.
+
+The [cached graphics confirmation](benchmarks/experiments/anv-graphics-cache-first-use.md) reproduced the first shader-heap allocation cost in graphics. First hit fell from 361.7 to 64.4 µs in 12 confirmation pairs. The [Mesa development plan](reports/mesa-adl-development-plan.md) covers the patch and regression gates.
+
+The [i915 submission probe](benchmarks/experiments/anv-i915-submit-allocations.md) measured about twice the CPU submission wall time for eight draws with 512 unused Vulkan allocations. The kernel list grew by only 16 objects. U2 targets repeated ANV memory-object traversal while preserving the object set.
+
 ## Next work
 
-Use a paired idle and GPU-workload counter capture on AC to investigate memory traffic. No ANV patch is justified by the synchronization data. U1 remains deferred for wider validation. M4 remains open for a repeatable Proton game scene.
+Confirm the ordering effect with sustained, cycle-aligned runs and sample GPU frequency. Then inspect dependencies and attachment formats in a reproducible native workload for a legal optimization. No ANV patch is justified by the synchronization data. Advance U1 through the chunk-size and graphics growth gates. For U2, time ANV memory-object traversal before prototyping its cache. M4 remains open for a repeatable Proton game scene.

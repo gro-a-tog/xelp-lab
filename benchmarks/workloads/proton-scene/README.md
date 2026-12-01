@@ -37,3 +37,62 @@ For the first timed run, use a new empty cache root for the selected driver and 
 Repeat the fresh and warm pair at least three times with separate cache roots. Record foreground and background conditions. Restore the original Steam launch option after capture. The `auto` mode is for a short runtime probe. It starts logging after one second and lasts three seconds.
 
 Cache controls are documented by [Mesa](https://docs.mesa3d.org/envvars.html), [DXVK](https://github.com/doitsujin/dxvk), and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton).
+
+## PAYDAY 3 DX11 co-op capture
+
+Use `payday3.sh` outside `%command%` and append `-dx11` after it.
+Starbreeze documents this flag. Keep the existing Proton version, caches,
+graphics settings and frame cap for a normal-play baseline. Restore the
+previous launch options after capture. [Starbreeze DX11 flag](https://www.paydaythegame.com/news/payday3/2024/02/update-1-1-1/)
+
+```text
+XELP_PYTHON="/absolute/path/to/python3" "/absolute/path/to/xelp-lab/benchmarks/workloads/proton-scene/payday3.sh" %command% -dx11
+```
+
+The wrapper creates a private directory under
+`benchmarks/baselines/local/payday3/`. The `latest.txt` pointer names the
+most recent run. MangoHud starts per-frame logging automatically, displays
+FPS, and streams raw frame intervals to disk. The optional Shift+F2
+logging toggle can split a session. Raw logs are available on ordinary
+exit even if MangoHud does not write its own summary. The wrapper does
+not redirect shader caches or modify the FPS cap. [MangoHud 0.8.4 logging](https://github.com/flightlessmango/MangoHud/blob/v0.8.4/src/logging.cpp)
+
+- `frames/` contains per-frame intervals and elapsed nanoseconds. Use the
+  native-scenes summarizer for average FPS, 1% lows, and p50/p95/p99
+  frame time for a full clip. Menus, loading, and active heists should
+  be treated as separate intervals during analysis.
+- `telemetry.csv` samples every 250 ms while the game process is visible
+  and every second before detection. It records iGPU clocks,
+  game CPU ticks and resident pages, package temperature, system CPU
+  ticks, available RAM, AC state, and available battery power. It also
+  records the three threads with the largest CPU tick deltas, major page
+  faults, physical storage bytes read, and sampler cost. Game DRM
+  render-engine time is cumulative and is reported only if DRM fdinfo
+  exposes it. Coverage can change when the game closes DRM clients.
+  Package energy also stays blank if the read is denied. CPU tick fields
+  use the host's clock ticks per second. Memory pages use the host page
+  size. Record temperature as package temperature, not GPU temperature.
+- `dxvk/`, `driver-maps.txt`, and the optional `proton-version.txt`
+  identify the API, translation layer, selected adapter, and mapped
+  libraries when available. Use the game DXVK device log to verify
+  selection. A mapped driver alone does not prove it was selected.
+  [DXVK logging](https://github.com/doitsujin/dxvk#logs)
+- `settings.txt` is a startup snapshot of allowlisted rendering keys
+  and the Steam build ID. Voice, chat, and gameplay video are outside
+  the capture. Keep raw files local.
+
+The sampler estimates each frame log's start time from a matched file
+write timestamp and elapsed value. It saves the estimate inputs in
+`frame-anchors.csv`. At normal exit the wrapper generates a
+`*-timeline.csv` beside the raw files. Each row counts frames whose
+logging timestamps end in the host sample interval. The row includes
+slow-frame counts, the worst valid frame, render activity, CPU time,
+thread names and ticks, and I/O deltas when available. The render delta
+is blank when the DRM client set changes. File-write alignment is
+approximate. This timeline can show what coincided with a stall.
+Attribution to a shader, submit, or asset still needs a targeted trace.
+Keep mixed co-op runs separate from scene-controlled A/B runs.
+
+The wrapper emitted 233 frame records in a Sniper Vulkan cube smoke
+test on the active ANV adapter. The PAYDAY 3 DX11 path remains to be
+verified from a real session.

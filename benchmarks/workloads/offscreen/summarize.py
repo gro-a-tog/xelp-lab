@@ -40,15 +40,26 @@ def main(path):
 			summarize_sync(rows)
 			return
 		if path.with_name("setup.txt").exists():
-			sweep = any(line.startswith("mode=--traffic-sweep")
-				    for line in path.with_name("setup.txt").read_text().splitlines())
+			mode = next((line.removeprefix("mode=")
+				     for line in path.with_name("setup.txt").read_text().splitlines()
+				     if line.startswith("mode=")), "")
 		else:
-			sweep = False
-		if "fetches" in (rows.fieldnames or ()) and sweep:
+			mode = ""
+		controlled_reuse = mode == "--traffic-sweep-reuse-controlled"
+		if "fetches" in (rows.fieldnames or ()) and mode.startswith("--traffic-sweep"):
 			fields = ("width", "height", "fetches", "target_bytes", "texture_side")
-			cases = tuple((width, height, 0, 16, 256) for width, height in
-				      ((1280, 720), (1440, 810), (1536, 864), (1600, 900),
-				       (1664, 936), (1792, 1008), (1920, 1080)))
+			sizes = ((1280, 720), (1440, 810), (1536, 864), (1600, 900),
+				 (1664, 936), (1792, 1008), (1920, 1080))
+			if controlled_reuse:
+				sizes = ((960, 540), (1120, 630), (1200, 675), (1280, 720),
+					 (1360, 765), (1440, 810), (1920, 1080))
+			cases = tuple((width, height, 0, 16, 256) for width, height in sizes)
+		elif mode.startswith("--traffic-regions"):
+			fields = ("width", "height", "fetches", "target_bytes", "texture_side")
+			cases = tuple((width, height, 0, size, 256)
+				      for width, height, size in ((960, 540, 16), (1120, 630, 16),
+				      (1280, 720, 16), (1440, 810, 16), (1120, 630, 8),
+				      (1280, 720, 8), (1440, 810, 8)))
 		elif "fetches" in (rows.fieldnames or ()):
 			fields = ("width", "height", "fetches", "target_bytes", "texture_side")
 			cases = ((1280, 720, 1, 4, 2048), (1280, 720, 4, 4, 2048),
@@ -59,6 +70,14 @@ def main(path):
 			fields = ("width", "height", "iterations")
 			cases = ((640, 360, 0), (1280, 720, 0), (1920, 1080, 0),
 				 (1280, 720, 32), (1280, 720, 128))
+		block_count = len(cases)
+		if "targets" in (rows.fieldnames or ()):
+			fields = (*fields, "targets")
+			target_counts = (1, 2, 3) if controlled_reuse else (1, 3)
+			cases = tuple((*case, count) for case in cases for count in target_counts)
+		if mode.startswith("--traffic-regions"):
+			fields = (*fields, "region_case")
+			cases = tuple((*case, variant) for case in cases for variant in (1, 2, 3))
 		for row in rows:
 			case = tuple(int(row[name]) for name in fields)
 			key = (*case, int(row["block"]))
@@ -68,7 +87,7 @@ def main(path):
 				raise ValueError(f"Invalid frame sample for {key}")
 			samples.append(value / 1_000_000)
 
-	expected = {(*case, block) for case in cases for block in range(1, len(cases) + 1)}
+	expected = {(*case, block) for case in cases for block in range(1, block_count + 1)}
 	if batches.keys() != expected or any(len(samples) != 20 for samples in batches.values()):
 		raise ValueError("Expected one block of 20 frames per rotation and scene")
 
@@ -76,7 +95,7 @@ def main(path):
 	writer.writerow((*fields, "p50_ms", "min_block_p50_ms",
 			 "max_block_p50_ms", "median_block_p95_ms"))
 	for case in cases:
-		runs = [sorted(batches[(*case, block)]) for block in range(1, len(cases) + 1)]
+		runs = [sorted(batches[(*case, block)]) for block in range(1, block_count + 1)]
 		medians = [statistics.median(values) for values in runs]
 		p95 = [values[math.ceil(0.95 * len(values)) - 1] for values in runs]
 		summary = statistics.median(medians), min(medians), max(medians), statistics.median(p95)

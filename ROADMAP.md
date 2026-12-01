@@ -17,8 +17,9 @@ Start with the first ready item. Run driver provenance checks independently when
 | M5 | Done | Measure fresh and reused application pipeline caches on a headless Vulkan workload. | [Compute pipeline cache baseline](benchmarks/experiments/pipeline-cache.md). Reversed order confirmed that the slowest call was first in both orders. |
 | M6 | Done | Build an offscreen Vulkan graphics benchmark. Vary shader arithmetic and resolution in separate tests. Use GPU timestamps and check the rendered pixels. | [Offscreen ANV baseline](benchmarks/experiments/anv-offscreen-baseline.md). Two repeatable sweeps separated shader work and resolution. Vulkan validation and every pixel check passed. |
 | M7 | Done | Isolate texture reads and render-target traffic in the offscreen workload before optimizing a sustained rendering path. | [Render-traffic measurements](benchmarks/experiments/anv-render-traffic.md). Texture working set and active target area changed GPU time. Clear, CCS and fixed-allocation controls isolated the main effect. |
-| M8 | In progress | Identify the cause of the wide-target scaling by comparing render-cache flushes and available memory-traffic counters. | [Battery synchronization probe](benchmarks/experiments/anv-render-sync-battery.md). Fewer emitted flush commands did not resolve the slowdown. Memory traffic still needs an instrumented comparison. |
-| U1 | Deferred follow-up | Validate the first shader buffer allocation prototype across graphics, Vulkan CTS, and shader capture/replay before considering adoption. | [Shader buffer experiment](benchmarks/experiments/anv-first-shader-buffer.md). First-use latency fell in both driver orders. Large batches and output checks passed. Wider validation remains open. |
+| M8 | In progress | Identify the cause of the wide-target scaling by comparing render-cache flushes and available memory-traffic counters. | [Battery synchronization probe](benchmarks/experiments/anv-render-sync-battery.md). Fewer emitted flush commands did not resolve the slowdown. [AC counters](benchmarks/experiments/anv-imc-ac.md) show a sharp increase in estimated writes per draw. [Target reuse sweep](benchmarks/experiments/anv-target-reuse.md) found a large 720p cost from rotation. [Fixed-allocation test](benchmarks/experiments/anv-target-reuse-controlled.md) reproduced the gap. [Region tests](benchmarks/experiments/anv-target-regions.md) reproduced it without image switches. Grouping independent draws lowered average GPU time. |
+| U1 | Patch validation | Validate the first shader buffer allocation prototype across graphics, Vulkan CTS, and shader capture/replay before considering adoption. | [Shader buffer experiment](benchmarks/experiments/anv-first-shader-buffer.md). First-use latency fell in both driver orders. Large batches and output checks passed. [Graphics confirmation](benchmarks/experiments/anv-graphics-cache-first-use.md) passed. See the [patch gates](reports/mesa-adl-development-plan.md). |
+| U2 | Patch design | Reduce repeated i915 execbuffer memory-object traversal while preserving the submitted BO set. | [Submission scaling](benchmarks/experiments/anv-i915-submit-allocations.md) and [U2 patch gates](reports/mesa-adl-development-plan.md). |
 | W1 | After M4 | Attribute one upscaler slowdown to its actual SDK and shader path. Compare off/on at fixed output resolution. Record input resolution, upscaler GPU cost, and total frame time. | Reproducible scene and driver provenance. Show whether upscaling cost exceeds render savings. Keep frame generation separate. If the shader path is unavailable, record that gap. |
 | W2 | After M4 | Compare cold and warm pipeline creation and inspect frame spikes. Try Fossilize when a repeatable Vulkan capture exists. | Pipeline creation evidence aligned to frame times. If spikes persist without observable pipeline work, lower the priority of pipeline compilation for that scene. |
 | W3 | After M4 | Compare bandwidth and sustained clocks at two render scales. Sample GPU frequency, utilization and temperatures. | Repeated time series under matched power settings. If counters are unavailable or render scale changes several costs at once, report the attribution limit. |
@@ -37,3 +38,20 @@ Start with the first ready item. Run driver provenance checks independently when
 - Keep the installed system read-only. Use per-process driver selection. Obtain approval before privileged, system-wide, or disruptive work.
 - Require correctness before timing a patch. Compare with an unpatched build that uses the same build options. Treat effects within normal run variation as inconclusive.
 - Keep each experiment tied to a source revision, an observable problem, and a result that could disprove its hypothesis. Retain negative results and rank follow-up work by impact, evidence, regression risk, and validation cost.
+
+## Autonomous measurement sequence
+
+1. Confirm the M8 ordering result with complete timing cycles and a longer
+   block. Sample GPU frequency and check whether the average benefit remains
+   in the same range. Keep the alternating case as a negative control.
+2. Check a repeatable native Vulkan workload for wide attachments and
+   interleaved passes. Extend the baseline with a multi-pass workload if
+   existing VKMark scenes do not exercise this pattern. Record correctness
+   and GPU and CPU time separately. Keep work on this step game-free.
+3. Compare the pinned ANV attachment, barrier and ISL paths with equivalent
+   Iris or newer ANV code. Advance a patch only if the workload exposes
+   redundant work and the change preserves visible ordering and output.
+   Preserve the measured workload result if no driver change is justified.
+4. Continue independent userspace investigations when one path needs a game,
+   privileged counters, or system changes. Record that dependency in STATUS.
+   Routine read-only research and isolated tests require no user checkpoint.
